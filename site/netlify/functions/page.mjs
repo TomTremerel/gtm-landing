@@ -1,5 +1,8 @@
 import { render } from "./lib/render.mjs";
 
+// Same for every page; a lp_content row named repo_url / repo_label overrides it for one job.
+const REPO_URL = "https://github.com/TomTremerel/gtm-landing";
+const REPO_LABEL = "See how this page was built";
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 async function query(path) {
@@ -34,6 +37,8 @@ export default async (request) => {
       cta_url: job.cta_url,
     });
     // The researcher stores the site's own icon as the logo_url slot; Google's favicon service is the blurry fallback.
+    values.repo_url ||= REPO_URL;
+    values.repo_label ||= REPO_LABEL;
     values.logo_url ||= `https://www.google.com/s2/favicons?domain=${encodeURIComponent(job.domain)}&sz=128`;
 
     return new Response(render(templates[0].html, values), {

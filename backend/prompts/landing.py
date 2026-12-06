@@ -8,7 +8,7 @@ from prompts.policies import build_selected_stack_policy, build_user_image_polic
 # Single source of truth for the variables of a landing page. The researcher
 # agent fills RESEARCH_SLOTS, the caller provides STATIC_SLOTS. Keep the names
 # in sync with the slot table of gtm-landing/researcher_prompt.md.
-STATIC_SLOTS = ("author_name", "cta_label", "cta_url", "logo_url")
+STATIC_SLOTS = ("author_name", "cta_label", "cta_url", "repo_label", "repo_url", "logo_url")
 LOOKALIKE_COUNT = 5
 COMPETITOR_COUNT = 3
 RESEARCH_SLOTS = (
@@ -158,7 +158,7 @@ A proposal page that a job candidate sends to the company shown in the screensho
 - Write the placeholders literally in the HTML. Never write sample text, lorem ipsum, or the company's own wording in their place.
 - Use ONLY these slot names, and use EACH of them at least once:
 {slot_list}
-- Placeholders may appear in text content and in exactly two kinds of href: href="{placeholder("cta_url")}" and href="https://{lookalike_example}" (one per lookalike). Plus one image: src="{placeholder("logo_url")}" on the header logo. Never in class, style, alt, id, title, other src or script.
+- Placeholders may appear in text content and in exactly three kinds of href: href="{placeholder("cta_url")}", href="{placeholder("repo_url")}" (closing band only) and href="https://{lookalike_example}" (one per lookalike). Plus one image: src="{placeholder("logo_url")}" on the header logo. Never in class, style, alt, id, title, other src or script.
 - Values are short: a phrase or one sentence, rarely above 150 characters. Make them prominent (large type, generous spacing) rather than dense. Still let every block grow with its text: no fixed heights, no line clamping, no truncation.
 
 ## Hide empty blocks
@@ -182,7 +182,7 @@ The navigation labels are "ICP", "Persona", "Customers", "Competitors" and "Look
 6. Customers ("Customers you show publicly"): {placeholder("known_customers")} in the style of the screenshot's customer or logo section, as text only.
 7. Competitors ("Who you compete with"): {COMPETITOR_COUNT} compact cards. Each shows name, domain as a link, and "How they differ" with the diff text.
 8. Lookalikes ("Companies that may fit"): {LOOKALIKE_COUNT} cards in the style of the screenshot's card or feature grid. Each card shows name, domain as a link, and "Why they fit" with the why text.
-9. Closing band: {placeholder("cta_label")} as a button linking to {placeholder("cta_url")}, styled like the screenshot's closing call to action.
+9. Closing band: {placeholder("repo_label")} as a button linking to {placeholder("repo_url")} (not to cta_url), styled like the screenshot's closing call to action. The header and hero buttons keep {placeholder("cta_label")} and {placeholder("cta_url")}.
 
 ## Visual rules
 

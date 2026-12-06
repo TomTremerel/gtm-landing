@@ -16,7 +16,7 @@ def _valid_html() -> str:
 
 
 def test_slot_names_are_unique_and_counted() -> None:
-    assert len(ALL_SLOTS_ORDERED) == len(ALL_SLOTS) == 4 + 12 + 9 + 15
+    assert len(ALL_SLOTS_ORDERED) == len(ALL_SLOTS) == 6 + 12 + 9 + 15
 
 
 def test_valid_html_passes() -> None:

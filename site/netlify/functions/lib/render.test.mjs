@@ -52,3 +52,9 @@ test("uses the logo as tab icon, https only", () => {
   const unsafe = render(page, { logo_url: "http://x.co/a.png" });
   assert.doesNotMatch(unsafe, /rel="icon"|x\.co/);
 });
+
+test("repo_url must be https", () => {
+  const page = '<a href="{{repo_url}}">{{repo_label}}</a>';
+  assert.match(render(page, { repo_url: "https://github.com/a/b", repo_label: "Code" }), /<a href="https:\/\/github\.com\/a\/b">Code<\/a>/);
+  assert.match(render(page, { repo_url: "javascript:alert(1)", repo_label: "Code" }), /<a href="">Code<\/a>/);
+});
