@@ -1,0 +1,230 @@
+"""Turn the researcher's raw JSON into the final landing content.
+
+The researcher is an LLM and does not reliably follow its own rules (confidence
+on hypotheses, lengths, "not already a customer", signal freshness). This module
+enforces them in code, so the page never shows content that breaks them.
+"""
+
+import re
+from urllib.parse import quote
+from dataclasses import dataclass, field
+from datetime import date
+from typing import Any
+
+import httpx
+
+from prompts.landing import (
+    LOOKALIKE_COUNT,
+    RESEARCH_SLOTS,
+    SLOT_LIMITS,
+)
+
+Slot = dict[str, Any]
+
+_SIGNAL_DATE_RE = re.compile(r"^(\d{4})-(0[1-9]|1[0-2])$")
+_PAGE_LINK_RE = re.compile(r'href="([^"#?]*(?:customer|case-stud|success-stor|testimonial)[^"#?]*)"', re.I)
+MAX_PAGES = 6
+# Customer listing pages first: logo walls live there, not on single case studies.
+CUSTOMER_PATHS = ("/customers", "/customer-stories", "/case-studies", "/customers/all")
+
+
+@dataclass
+class ContentResult:
+    slots: list[Slot]
+    # Slots whose value was dropped because it exceeded its limit: re-ask the researcher.
+    too_long: list[str] = field(default_factory=list)
+    # One line per rejected lookalike candidate, for logs and tuning.
+    rejected: list[str] = field(default_factory=list)
+
+
+def _null_slot(name: str) -> Slot:
+    return {"slot": name, "value": None, "kind": "unknown", "confidence": "low", "source_urls": [], "evidence_quote": None}
+
+
+def normalize_confidence(slot: Slot) -> Slot:
+    """`high` is only for a fact backed by a quote; a hypothesis is medium with 2+ sources, else low."""
+    if slot["value"] is None:
+        return _null_slot(slot["slot"])
+    out = dict(slot)
+    if out["kind"] == "fact":
+        if out["confidence"] == "high" and not out.get("evidence_quote"):
+            out["confidence"] = "medium"
+    elif out["confidence"] == "high":
+        out["confidence"] = "medium" if len(set(out["source_urls"])) >= 2 else "low"
+    return out
+
+
+def _host(domain: str) -> str:
+    host = re.sub(r"^[a-z]+://", "", domain.strip().lower()).split("/")[0]
+    return host.removeprefix("www.")
+
+
+def _mentions(page_text: str, term: str) -> bool:
+    """Whole-word match; spaces in the term also match '-', '_' and '.' (logo file names)."""
+    words = [re.escape(w) for w in re.split(r"[^a-z0-9]+", term.lower()) if w]
+    if not words:
+        return False
+    pattern = r"(?<![a-z0-9])" + r"[\W_]*".join(words) + r"(?![a-z0-9])"
+    return re.search(pattern, page_text) is not None
+
+
+def _month_index(year: int, month: int) -> int:
+    return year * 12 + month
+
+
+def _check_candidate(
+    cand: dict[str, Any],
+    *,
+    employer_host: str,
+    pages: dict[str, str],
+    excluded_names: set[str],
+    excluded_hosts: set[str],
+    today: date,
+) -> str | None:
+    """Return the reason a lookalike candidate is rejected, or None if it is valid."""
+    name = (cand.get("name") or "").strip()
+    domain = _host(cand.get("domain") or "")
+    why = (cand.get("why") or "").strip()
+    if not (name and domain and why):
+        return "missing name, domain or why"
+    for field_name, text in (("name", name), ("domain", domain), ("why", why)):
+        if len(text) > SLOT_LIMITS[f"lookalike_1_{field_name}"]:
+            return f"{field_name} too long ({len(text)})"
+    if not cand.get("source_urls") or not (cand.get("evidence_quote") or "").strip():
+        return "no source or no evidence quote"
+
+    match = _SIGNAL_DATE_RE.match(str(cand.get("signal_date") or ""))
+    if not match:
+        return "signal_date missing or not YYYY-MM"
+    signal = _month_index(int(match[1]), int(match[2]))
+    if signal > _month_index(today.year, today.month):
+        return "signal_date is in the future"
+    if signal < _month_index(today.year - 1, today.month):
+        return f"signal_date {cand['signal_date']} older than 12 months"
+
+    if domain == employer_host or name.lower() in excluded_names or domain in excluded_hosts:
+        return "is the employer, a known customer or a competitor"
+    for page, text in pages.items():
+        if _mentions(text, name) or _mentions(text, domain):
+            return f"appears on the employer's site ({page})"
+    return None
+
+
+def build_content(
+    raw: dict[str, Any], pages: dict[str, str], today: date
+) -> ContentResult:
+    """`pages` maps a page URL to its HTML source (employer homepage and customer pages)."""
+    by_name: dict[str, Slot] = {s["slot"]: s for s in raw.get("slots", [])}
+    pages = {url: text.lower() for url, text in pages.items()}
+    result = ContentResult(slots=[])
+    lookalike_slots = {
+        f"lookalike_{n}_{part}"
+        for n in range(1, LOOKALIKE_COUNT + 1)
+        for part in ("name", "domain", "why")
+    }
+
+    for name in RESEARCH_SLOTS:
+        if name in lookalike_slots:
+            continue
+        slot = normalize_confidence(by_name.get(name) or _null_slot(name))
+        if slot["value"] is not None and len(slot["value"]) > SLOT_LIMITS[name]:
+            result.too_long.append(name)
+            slot = _null_slot(name)
+        by_name[name] = slot
+
+    excluded_names = {
+        n.strip().lower() for n in (by_name["known_customers"]["value"] or "").split(",") if n.strip()
+    }
+    excluded_hosts: set[str] = set()
+    for i in (1, 2, 3):
+        if by_name[f"competitor_{i}_name"]["value"]:
+            excluded_names.add(by_name[f"competitor_{i}_name"]["value"].lower())
+        if by_name[f"competitor_{i}_domain"]["value"]:
+            excluded_hosts.add(_host(by_name[f"competitor_{i}_domain"]["value"]))
+    employer_host = _host(raw.get("domain", ""))
+
+    accepted: list[dict[str, Any]] = []
+    for cand in raw.get("lookalike_candidates", []):
+        if len(accepted) == LOOKALIKE_COUNT:
+            break
+        reason = _check_candidate(
+            cand,
+            employer_host=employer_host,
+            pages=pages,
+            excluded_names=excluded_names,
+            excluded_hosts=excluded_hosts,
+            today=today,
+        )
+        if reason:
+            result.rejected.append(f"{cand.get('name')!r}: {reason}")
+        else:
+            accepted.append(cand)
+
+    for n in range(1, LOOKALIKE_COUNT + 1):
+        cand = accepted[n - 1] if n <= len(accepted) else None
+        for part, key in (("name", "name"), ("domain", "domain"), ("why", "why")):
+            slot_name = f"lookalike_{n}_{part}"
+            if cand is None:
+                by_name[slot_name] = _null_slot(slot_name)
+                continue
+            urls = list(dict.fromkeys(cand["source_urls"]))
+            by_name[slot_name] = {
+                "slot": slot_name,
+                "value": _host(cand[key]) if part == "domain" else cand[key].strip(),
+                "kind": "hypothesis",
+                "confidence": "medium" if len(urls) >= 2 else "low",
+                "source_urls": urls,
+                "evidence_quote": cand["evidence_quote"].strip(),
+            }
+
+    result.slots = [by_name[name] for name in RESEARCH_SLOTS]
+    return result
+
+
+async def fetch_employer_pages(domain: str) -> dict[str, str]:
+    """Homepage plus the customer / case-study pages it links to, as raw HTML.
+
+    Raw source on purpose: logo walls often carry the customer name only in an
+    image file name or alt text, which a text extraction of the page drops.
+    """
+    base = f"https://{_host(domain)}"
+    headers = {"User-Agent": "Mozilla/5.0 (compatible; landing-research/1.0)"}
+    pages: dict[str, str] = {}
+    async with httpx.AsyncClient(timeout=30, follow_redirects=True, headers=headers) as client:
+        async def get(url: str) -> str | None:
+            try:
+                response = await client.get(url)
+            except httpx.HTTPError:
+                return None
+            return response.text if response.status_code == 200 else None
+
+        home = await get(base)
+        if home is None:
+            return pages
+        pages[base] = home
+        discovered = (
+            link if link.startswith("http") else base + "/" + link.lstrip("/")
+            for link in _PAGE_LINK_RE.findall(home)
+        )
+        for url in dict.fromkeys([*(base + path for path in CUSTOMER_PATHS), *discovered]):
+            if len(pages) == MAX_PAGES:
+                break
+            if url not in pages and _host(url).endswith(_host(domain)):
+                text = await get(url)
+                if text is not None:
+                    pages[url] = text
+    return pages
+
+
+def build_cta_mailto(to: str, company_name: str | None, author_name: str) -> str:
+    """mailto: link that opens the visitor's mail client with a ready-to-send reply to the author."""
+    company = company_name or "your team"
+    subject = f"Re: your proposal for {company}"
+    body = (
+        f"Hi {author_name},\r\n\r\n"
+        f"I looked at your proposal for {company} and I would like to talk about it.\r\n"
+        "Are you free for a short call this week?\r\n\r\n"
+        "Best,\r\n"
+    )
+    # quote() with safe="" encodes spaces as %20 and newlines as %0D%0A, as mailto requires.
+    return f"mailto:{to}?subject={quote(subject, safe='')}&body={quote(body, safe='')}"

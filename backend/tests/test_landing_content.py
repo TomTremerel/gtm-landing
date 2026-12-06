@@ -1,0 +1,158 @@
+import re
+from datetime import date
+from pathlib import Path
+
+import pytest
+
+from landing_content import _mentions, build_content, normalize_confidence
+from prompts.landing import (
+    LOOKALIKE_COUNT,
+    RESEARCH_SLOTS,
+    SLOT_LIMITS,
+)
+
+TODAY = date(2026, 12, 6)
+PAGES = {
+    "https://acme.com": '<img src="/media/Eight-Sleep.svg"> Notion Shopify',
+    "https://acme.com/customers": '<div style="mask:url(/media/Replit.abc.svg)"></div>',
+}
+
+
+def _slot(name: str, value: str | None, kind: str = "hypothesis", confidence: str = "medium", urls=("https://a",)):
+    return {
+        "slot": name,
+        "value": value,
+        "kind": kind,
+        "confidence": confidence,
+        "source_urls": list(urls) if value else [],
+        "evidence_quote": "q" if value else None,
+    }
+
+
+def _cand(name: str, **over):
+    base = {
+        "name": name,
+        "domain": f"{name.lower().replace(' ', '')}.com",
+        "why": "Hiring a VP Finance",
+        "signal_date": "2026-06",
+        "source_urls": ["https://news/1"],
+        "evidence_quote": "q",
+    }
+    base.update(over)
+    return base
+
+
+def _raw(candidates, **slot_values):
+    slots = [_slot(n, v) for n, v in slot_values.items()]
+    return {"domain": "acme.com", "slots": slots, "lookalike_candidates": candidates}
+
+
+def _lookalike_names(result) -> list[str | None]:
+    by = {s["slot"]: s for s in result.slots}
+    return [by[f"lookalike_{n}_name"]["value"] for n in range(1, LOOKALIKE_COUNT + 1)]
+
+
+def test_output_has_every_slot_in_order() -> None:
+    result = build_content(_raw([]), PAGES, TODAY)
+    assert [s["slot"] for s in result.slots] == list(RESEARCH_SLOTS)
+
+
+def test_hypothesis_cannot_be_high_confidence() -> None:
+    assert normalize_confidence(_slot("icp_logic", "x", confidence="high", urls=("a", "b")))["confidence"] == "medium"
+    assert normalize_confidence(_slot("icp_logic", "x", confidence="high", urls=("a",)))["confidence"] == "low"
+    fact = _slot("company_name", "Acme", kind="fact", confidence="high")
+    assert normalize_confidence(fact)["confidence"] == "high"
+    assert normalize_confidence({**fact, "evidence_quote": None})["confidence"] == "medium"
+
+
+def test_over_long_value_is_dropped_and_reported() -> None:
+    raw = _raw([], icp_summary="x" * (SLOT_LIMITS["icp_summary"] + 1))
+    result = build_content(raw, PAGES, TODAY)
+    assert result.too_long == ["icp_summary"]
+    assert {s["slot"]: s for s in result.slots}["icp_summary"]["value"] is None
+
+
+@pytest.mark.parametrize(
+    ("cand", "reason"),
+    [
+        (_cand("Notion"), "appears on the employer's site"),
+        (_cand("Eight Sleep"), "appears on the employer's site"),
+        (_cand("Replit"), "appears on the employer's site"),
+        (_cand("Zapier", signal_date="2025-11"), "older than 12 months"),
+        (_cand("Zapier", signal_date="2027-01"), "future"),
+        (_cand("Zapier", signal_date="last year"), "signal_date"),
+        (_cand("Zapier", source_urls=[]), "no source"),
+        (_cand("Zapier", why="x" * 111), "why too long"),
+        (_cand("Acme Corp", domain="www.acme.com"), "employer"),
+    ],
+)
+def test_invalid_candidates_are_rejected(cand, reason) -> None:
+    result = build_content(_raw([cand]), PAGES, TODAY)
+    assert _lookalike_names(result) == [None] * LOOKALIKE_COUNT
+    assert reason in result.rejected[0]
+
+
+def test_candidate_matching_a_known_customer_or_competitor_is_rejected() -> None:
+    raw = _raw(
+        [_cand("Globex"), _cand("Initech"), _cand("Hooli")],
+        known_customers="Globex, Umbrella",
+        competitor_1_name="Initech",
+        competitor_1_domain="initech.io",
+    )
+    raw["lookalike_candidates"][2]["domain"] = "initech.io"
+    result = build_content(raw, PAGES, TODAY)
+    assert _lookalike_names(result) == [None] * LOOKALIKE_COUNT
+    assert len(result.rejected) == 3
+
+
+def test_first_five_valid_candidates_are_kept_in_order() -> None:
+    names = ["Notion", "Alpha", "Beta", "Gamma", "Delta", "Epsilon", "Zeta", "Eta"]
+    result = build_content(_raw([_cand(n) for n in names]), PAGES, TODAY)
+    assert _lookalike_names(result) == ["Alpha", "Beta", "Gamma", "Delta", "Epsilon"]
+    assert len(result.rejected) == 1
+
+
+def test_fewer_valid_candidates_leave_empty_slots() -> None:
+    result = build_content(_raw([_cand("Alpha")]), PAGES, TODAY)
+    assert _lookalike_names(result) == ["Alpha", None, None, None, None]
+
+
+def test_accepted_lookalike_is_a_hypothesis_with_its_own_sources() -> None:
+    cand = _cand("Alpha", source_urls=["https://n/1", "https://n/2"], domain="https://www.Alpha.com/x")
+    by = {s["slot"]: s for s in build_content(_raw([cand]), PAGES, TODAY).slots}
+    assert by["lookalike_1_domain"]["value"] == "alpha.com"
+    assert by["lookalike_1_why"]["kind"] == "hypothesis"
+    assert by["lookalike_1_why"]["confidence"] == "medium"
+    assert by["lookalike_1_why"]["source_urls"] == ["https://n/1", "https://n/2"]
+
+
+def test_mentions_is_whole_word_and_matches_file_names() -> None:
+    assert _mentions("logo: /media/eight_sleep.svg", "Eight Sleep")
+    assert _mentions("shopify, notion", "Notion")
+    assert not _mentions("notional value", "Notion")
+    assert not _mentions("scale", "Scale AI")
+
+
+def test_researcher_prompt_table_matches_slot_limits() -> None:
+    prompt = Path(__file__).resolve().parents[3] / "researcher_prompt.md"
+    if not prompt.exists():
+        pytest.skip("researcher_prompt.md is outside this checkout")
+    rows = re.findall(r"^\| ([a-z0-9_]+) \| .*\| (\d+) \|$", prompt.read_text(), re.M)
+    table = {slot: int(n) for slot, n in rows}
+    expected = {s: n for s, n in SLOT_LIMITS.items() if not s.startswith("lookalike_")}
+    assert table == expected
+
+
+def test_cta_mailto_is_prefilled_and_encoded() -> None:
+    from urllib.parse import parse_qs, urlparse
+
+    from landing_content import build_cta_mailto
+
+    url = build_cta_mailto("a@b.co", "Ramp & Co", "Tom")
+    parsed = urlparse(url)
+    assert parsed.scheme == "mailto" and parsed.path == "a@b.co"
+    q = parse_qs(parsed.query)
+    assert q["subject"] == ["Re: your proposal for Ramp & Co"]
+    assert q["body"][0].startswith("Hi Tom,\r\n") and "Ramp & Co" in q["body"][0]
+    assert " " not in url and "\n" not in url
+    assert "your team" in parse_qs(urlparse(build_cta_mailto("a@b.co", None, "Tom")).query)["subject"][0]

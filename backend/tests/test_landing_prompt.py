@@ -1,0 +1,74 @@
+from prompts.landing import (
+    ALL_SLOTS,
+    ALL_SLOTS_ORDERED,
+    build_landing_prompt_messages,
+    placeholder,
+    validate_landing_html,
+)
+
+
+def _valid_html() -> str:
+    body = "".join(f"<p>{placeholder(slot)}</p>" for slot in ALL_SLOTS_ORDERED)
+    return (
+        f'<html><body><a href="{placeholder("cta_url")}">{placeholder("cta_label")}</a>'
+        f"{body}</body></html>"
+    )
+
+
+def test_slot_names_are_unique_and_counted() -> None:
+    assert len(ALL_SLOTS_ORDERED) == len(ALL_SLOTS) == 4 + 12 + 9 + 15
+
+
+def test_valid_html_passes() -> None:
+    assert validate_landing_html(_valid_html()) == []
+
+
+def test_missing_and_unknown_placeholders_are_reported() -> None:
+    html = _valid_html().replace(placeholder("icp_logic"), placeholder("icp_lgic"))
+    errors = validate_landing_html(html)
+    assert any("missing placeholders: icp_logic" in e for e in errors)
+    assert any("unknown placeholders: icp_lgic" in e for e in errors)
+
+
+def test_malformed_placeholder_is_reported() -> None:
+    errors = validate_landing_html(_valid_html() + "<p>{{ICP Summary}}</p>")
+    assert any("malformed placeholder" in e for e in errors)
+
+
+def test_placeholder_in_forbidden_attribute_is_reported() -> None:
+    html = _valid_html() + f'<div class="{placeholder("icp_logic")}"></div>'
+    assert any("class" in e for e in validate_landing_html(html))
+
+
+def test_placeholder_in_href_is_allowed() -> None:
+    html = _valid_html() + f'<a href="{placeholder("lookalike_1_domain")}">x</a>'
+    assert validate_landing_html(html) == []
+
+
+def test_img_tag_is_rejected() -> None:
+    assert any("<img>" in e for e in validate_landing_html(_valid_html() + '<img src="a.png">'))
+
+
+def test_logo_img_is_allowed_only_with_logo_url() -> None:
+    logo = f'<img src="{placeholder("logo_url")}" alt="" data-if="logo_url">'
+    assert validate_landing_html(_valid_html() + logo) == []
+    other = f'<img src="{placeholder("icp_logic")}" alt="">'
+    errors = validate_landing_html(_valid_html() + other)
+    assert any("<img>" in e for e in errors) and any("src" in e for e in errors)
+
+
+def test_unknown_data_if_is_reported() -> None:
+    html = _valid_html() + '<div data-if="nope"></div>'
+    assert any("data-if" in e for e in validate_landing_html(html))
+
+
+def test_prompt_lists_every_slot_and_sends_images() -> None:
+    messages = build_landing_prompt_messages(["data:image/png;base64,AAAA"])
+    assert messages[0]["role"] == "system"
+    content = messages[1]["content"]
+    assert isinstance(content, list)
+    assert content[0]["type"] == "image_url"
+    text = content[-1]["text"]  # type: ignore[typeddict-item]
+    for slot in ALL_SLOTS_ORDERED:
+        assert placeholder(slot) in text
+    assert "Use the exact text from the screenshot" not in text
