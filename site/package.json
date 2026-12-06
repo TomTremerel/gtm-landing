@@ -1,0 +1,11 @@
+{
+  "name": "gtm-landing-site",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node --test \"netlify/**/*.test.mjs\""
+  },
+  "dependencies": {
+    "node-html-parser": "^7.0.1"
+  }
+}

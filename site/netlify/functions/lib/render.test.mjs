@@ -1,0 +1,45 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+
+import { render } from "./render.mjs";
+
+const TEMPLATE = `<!DOCTYPE html><html><head><style>.a{color:red}</style></head><body>
+<h1>{{company_name}}</h1>
+<div data-if="icp_summary"><span>Label</span>{{icp_summary}}</div>
+<div data-if="competitor_1_name"><a href="https://{{competitor_1_domain}}">{{competitor_1_name}}</a></div>
+<a href="{{cta_url}}">{{cta_label}}</a>
+</body></html>`;
+
+test("replaces placeholders and escapes values", () => {
+  const html = render(TEMPLATE, { company_name: "<b>Ramp & Co</b>", cta_label: "Go", cta_url: "mailto:a@b.co?subject=x&body=y" });
+  assert.match(html, /<h1>&lt;b&gt;Ramp &amp; Co&lt;\/b&gt;<\/h1>/);
+  assert.match(html, /href="mailto:a@b\.co\?subject=x&amp;body=y"/);
+  assert.doesNotMatch(html, /\{\{/);
+});
+
+test("removes a block when its slot is empty and keeps it, without data-if, otherwise", () => {
+  const empty = render(TEMPLATE, { icp_summary: "  ", competitor_1_name: null });
+  assert.doesNotMatch(empty, /Label|data-if|competitor/);
+  const filled = render(TEMPLATE, { icp_summary: "SMBs", competitor_1_name: "Brex", competitor_1_domain: "brex.com" });
+  assert.match(filled, /<span>Label<\/span>SMBs/);
+  assert.match(filled, /<a href="https:\/\/brex\.com">Brex<\/a>/);
+  assert.doesNotMatch(filled, /data-if/);
+});
+
+test("refuses unsafe link targets", () => {
+  const html = render(TEMPLATE, { cta_url: "javascript:alert(1)", competitor_1_name: "X", competitor_1_domain: 'evil.com"><script>' });
+  assert.match(html, /<a href="">/);
+  assert.match(html, /<a href="https:\/\/">X<\/a>/);
+});
+
+test("turns | separators into dots, keeps doctype and style content", () => {
+  const html = render("<!doctype html><style>.a{color:red}</style><p>{{icp_triggers}}</p>", { icp_triggers: "A | B|C" });
+  assert.match(html, /^<!doctype html>/i);
+  assert.match(html, /\.a\{color:red\}/);
+  assert.match(html, /<p>A · B · C<\/p>/);
+});
+
+test("does not re-expand placeholders found inside values", () => {
+  const html = render("<p>{{icp_summary}}</p>", { icp_summary: "{{cta_url}}", cta_url: "https://x.co" });
+  assert.match(html, /<p>\{\{cta_url\}\}<\/p>/);
+});
