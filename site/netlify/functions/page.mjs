@@ -14,7 +14,8 @@ async function query(path) {
 const notFound = (reason) => new Response("Not found", { status: 404, headers: { "X-Robots-Tag": "noindex", "X-Debug-Reason": reason } }); // TEMP debug
 
 export default async (request) => {
-  const uid = new URL(request.url).searchParams.get("uid") ?? "";
+  // A rewrite keeps the original URL (/<uid>), so the uid is read from the path, not from a query string.
+  const uid = new URL(request.url).pathname.split("/").filter(Boolean).pop() ?? "";
   if (!UUID.test(uid)) return notFound("bad-uid");
 
   try {

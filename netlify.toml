@@ -8,5 +8,5 @@
 # A proposal lives at /<uid>. Real files (admin, assets) win because the rule is not forced.
 [[redirects]]
   from = "/:uid"
-  to = "/.netlify/functions/page?uid=:uid"
+  to = "/.netlify/functions/page"
   status = 200
