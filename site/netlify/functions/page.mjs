@@ -11,11 +11,11 @@ async function query(path) {
   return response.json();
 }
 
-const notFound = () => new Response("Not found", { status: 404, headers: { "X-Robots-Tag": "noindex" } });
+const notFound = (reason) => new Response("Not found", { status: 404, headers: { "X-Robots-Tag": "noindex", "X-Debug-Reason": reason } }); // TEMP debug
 
 export default async (request) => {
   const uid = new URL(request.url).searchParams.get("uid") ?? "";
-  if (!UUID.test(uid)) return notFound();
+  if (!UUID.test(uid)) return notFound("bad-uid");
 
   try {
     const [jobs, templates, content] = await Promise.all([
@@ -24,7 +24,7 @@ export default async (request) => {
       query(`lp_content?job_id=eq.${uid}&select=slot,value`),
     ]);
     const job = jobs[0];
-    if (!job || job.status !== "ready" || !templates[0]) return notFound();
+    if (!job || job.status !== "ready" || !templates[0]) return notFound(`jobs=${jobs.length} status=${job?.status} templates=${templates.length} content=${content.length} url=${(process.env.SUPABASE_URL ?? "unset").slice(0, 28)} key=${(process.env.SUPABASE_SECRET_KEY ?? "unset").slice(0, 10)}`);
 
     const values = Object.fromEntries(content.map(({ slot, value }) => [slot, value]));
     Object.assign(values, {
