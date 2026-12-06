@@ -11,12 +11,12 @@ async function query(path) {
   return response.json();
 }
 
-const notFound = (reason) => new Response("Not found", { status: 404, headers: { "X-Robots-Tag": "noindex", "X-Debug-Reason": reason } }); // TEMP debug
+const notFound = () => new Response("Not found", { status: 404, headers: { "X-Robots-Tag": "noindex" } });
 
 export default async (request) => {
   // A rewrite keeps the original URL (/<uid>), so the uid is read from the path, not from a query string.
   const uid = new URL(request.url).pathname.split("/").filter(Boolean).pop() ?? "";
-  if (!UUID.test(uid)) return notFound("bad-uid");
+  if (!UUID.test(uid)) return notFound();
 
   try {
     const [jobs, templates, content] = await Promise.all([
@@ -25,7 +25,7 @@ export default async (request) => {
       query(`lp_content?job_id=eq.${uid}&select=slot,value`),
     ]);
     const job = jobs[0];
-    if (!job || job.status !== "ready" || !templates[0]) return notFound(`jobs=${jobs.length} status=${job?.status} templates=${templates.length} content=${content.length} url=${(process.env.SUPABASE_URL ?? "unset").slice(0, 28)} key=${(process.env.SUPABASE_SECRET_KEY ?? "unset").slice(0, 10)}`);
+    if (!job || job.status !== "ready" || !templates[0]) return notFound();
 
     const values = Object.fromEntries(content.map(({ slot, value }) => [slot, value]));
     Object.assign(values, {
