@@ -43,3 +43,12 @@ test("does not re-expand placeholders found inside values", () => {
   const html = render("<p>{{icp_summary}}</p>", { icp_summary: "{{cta_url}}", cta_url: "https://x.co" });
   assert.match(html, /<p>\{\{cta_url\}\}<\/p>/);
 });
+
+test("uses the logo as tab icon, https only", () => {
+  const page = "<!doctype html><html><head><title>t</title></head><body><img src=\"{{logo_url}}\"></body></html>";
+  const html = render(page, { logo_url: "https://ramp.com/apple-touch-icon.png" });
+  assert.match(html, /<head><link rel="icon" href="https:\/\/ramp\.com\/apple-touch-icon\.png">/);
+  assert.match(html, /<img src="https:\/\/ramp\.com\/apple-touch-icon\.png">/);
+  const unsafe = render(page, { logo_url: "http://x.co/a.png" });
+  assert.doesNotMatch(unsafe, /rel="icon"|x\.co/);
+});

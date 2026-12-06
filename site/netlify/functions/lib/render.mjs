@@ -8,6 +8,7 @@ const escapeHtml = (text) => text.replace(/[&<>"']/g, (c) => ESCAPES[c]);
 function cleanValue(slot, value) {
   const text = (value ?? "").trim();
   if (slot === "cta_url") return /^(mailto:|https:\/\/)/i.test(text) ? text : "";
+  if (slot === "logo_url") return /^https:\/\//i.test(text) ? text : "";
   if (slot.endsWith("_domain")) return /^[a-z0-9.-]+$/i.test(text) ? text : "";
   // The researcher separates list items with "|".
   return text.replace(/\s*\|\s*/g, " · ");
@@ -22,6 +23,9 @@ export function render(templateHtml, rawValues) {
   for (const el of root.querySelectorAll("[data-if]")) {
     if (values[el.getAttribute("data-if")]) el.removeAttribute("data-if");
     else el.remove();
+  }
+  if (values.logo_url) {
+    root.querySelector("head")?.insertAdjacentHTML("afterbegin", `<link rel="icon" href="${escapeHtml(values.logo_url)}">`);
   }
   const html = root.toString().replace(PLACEHOLDER, (_, slot) => escapeHtml(values[slot] ?? ""));
   return /^\s*<!doctype/i.test(html) ? html : `<!doctype html>${html}`;

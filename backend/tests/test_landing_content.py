@@ -156,3 +156,23 @@ def test_cta_mailto_is_prefilled_and_encoded() -> None:
     assert q["body"][0].startswith("Hi Tom,\r\n") and "Ramp & Co" in q["body"][0]
     assert " " not in url and "\n" not in url
     assert "your team" in parse_qs(urlparse(build_cta_mailto("a@b.co", None, "Tom")).query)["subject"][0]
+
+
+def test_logo_candidates_prefer_svg_then_largest_and_resolve_urls() -> None:
+    from landing_content import logo_candidates, logo_slot
+
+    html = (
+        '<link rel="icon" href="/f16.png" sizes="16x16">'
+        "<link rel='apple-touch-icon' href='/touch.png' sizes='180x180'>"
+        '<link rel="shortcut icon" href="https://cdn.co/a.svg?v=1">'
+        '<link rel="stylesheet" href="/style.css">'
+        '<link rel="icon" href="/any.ico" sizes="any">'
+    )
+    assert logo_candidates(html, "https://acme.com/") == [
+        "https://cdn.co/a.svg?v=1",
+        "https://acme.com/touch.png",
+        "https://acme.com/f16.png",
+        "https://acme.com/any.ico",
+    ]
+    assert logo_candidates("<p>no icons</p>", "https://acme.com/") == []
+    assert logo_slot("https://a.co/l.png", "https://a.co")["slot"] == "logo_url"

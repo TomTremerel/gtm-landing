@@ -31,8 +31,9 @@ export default async (request) => {
       author_name: job.author_name,
       cta_label: job.cta_label,
       cta_url: job.cta_url,
-      logo_url: `https://www.google.com/s2/favicons?domain=${encodeURIComponent(job.domain)}&sz=128`,
     });
+    // The researcher stores the site's own icon as the logo_url slot; Google's favicon service is the blurry fallback.
+    values.logo_url ||= `https://www.google.com/s2/favicons?domain=${encodeURIComponent(job.domain)}&sz=128`;
 
     return new Response(render(templates[0].html, values), {
       headers: {

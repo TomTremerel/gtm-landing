@@ -6,7 +6,7 @@ enforces them in code, so the page never shows content that breaks them.
 """
 
 import re
-from urllib.parse import quote
+from urllib.parse import quote, urljoin
 from dataclasses import dataclass, field
 from datetime import date
 from typing import Any
@@ -24,6 +24,7 @@ Slot = dict[str, Any]
 _SIGNAL_DATE_RE = re.compile(r"^(\d{4})-(0[1-9]|1[0-2])$")
 _PAGE_LINK_RE = re.compile(r'href="([^"#?]*(?:customer|case-stud|success-stor|testimonial)[^"#?]*)"', re.I)
 MAX_PAGES = 6
+_LINK_TAG_RE = re.compile(r"<link\b[^>]*>", re.I)
 # Customer listing pages first: logo walls live there, not on single case studies.
 CUSTOMER_PATHS = ("/customers", "/customer-stories", "/case-studies", "/customers/all")
 
@@ -214,6 +215,48 @@ async def fetch_employer_pages(domain: str) -> dict[str, str]:
                 if text is not None:
                     pages[url] = text
     return pages
+
+
+def _attr(tag: str, name: str) -> str:
+    match = re.search(rf"""\b{name}\s*=\s*(?:"([^"]*)"|'([^']*)')""", tag, re.I)
+    return (match[1] or match[2] or "") if match else ""
+
+
+def logo_candidates(home_html: str, base_url: str) -> list[str]:
+    """Icon URLs declared by the page, best first: SVG, then the largest raster icon."""
+    ranked: list[tuple[tuple[int, int], str]] = []
+    for tag in _LINK_TAG_RE.findall(home_html):
+        rel, href = _attr(tag, "rel").lower().split(), _attr(tag, "href")
+        if not href or not ({"icon", "apple-touch-icon"} & set(rel)):
+            continue
+        size = re.match(r"(\d+)x\d+", _attr(tag, "sizes").lower())
+        is_svg = href.split("?")[0].lower().endswith(".svg") or "svg" in _attr(tag, "type").lower()
+        # Smaller key sorts first: SVG, then bigger size; an "any" size counts as small.
+        ranked.append(((0 if is_svg else 1, -(int(size[1]) if size else 0)), urljoin(base_url, href)))
+    return list(dict.fromkeys(url for _, url in sorted(ranked, key=lambda item: item[0])))
+
+
+async def find_logo(domain: str, pages: dict[str, str]) -> str | None:
+    """First declared icon that really loads as an image, or None (the page then falls back to a generic favicon)."""
+    base = f"https://{_host(domain)}"
+    home = pages.get(base)
+    if home is None:
+        return None
+    headers = {"User-Agent": "Mozilla/5.0 (compatible; landing-research/1.0)"}
+    async with httpx.AsyncClient(timeout=15, follow_redirects=True, headers=headers) as client:
+        for url in logo_candidates(home, base + "/"):
+            try:
+                response = await client.get(url)
+            except httpx.HTTPError:
+                continue
+            if response.status_code == 200 and response.content and response.headers.get("content-type", "").startswith("image/"):
+                return str(response.url)
+    return None
+
+
+def logo_slot(logo_url: str, source_url: str) -> Slot:
+    """A lp_content row for the logo, declared by the employer's own page."""
+    return {"slot": "logo_url", "value": logo_url, "kind": "fact", "confidence": "medium", "source_urls": [source_url], "evidence_quote": None}
 
 
 def build_cta_mailto(to: str, company_name: str | None, author_name: str) -> str:
