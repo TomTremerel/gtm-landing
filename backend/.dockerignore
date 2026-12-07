@@ -1,0 +1,8 @@
+.env
+.env.*
+!.env.landing.example
+__pycache__/
+.pytest_cache/
+tests/
+evals_data/
+logs/

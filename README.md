@@ -52,14 +52,35 @@ Nothing in the original files was changed except the tests that count slots. Sup
 
 ### Status
 
-Done: template generation and validation, content processing, Supabase storage, Netlify rendering, French language option, logo and photos from the company's site, tests.
+Done: template generation with automatic repair, research on the server (Gemini 3.8 Flash with OpenRouter web search), content processing, Supabase storage, Netlify rendering, French option, logo and photos from the company's site, an admin API (below) with a retouch agent, tests.
 
-Not done yet, so the pipeline is run step by step with scripts and not through an API:
+Not done yet:
 
-- The `/api/landing` route that chains capture, template, research and storage, and the authentication it needs. Deploying the backend as it is would expose the OpenRouter key through the original generation routes.
-- The researcher inside the backend. It was run as a Claude subagent (Haiku) and as a Gemini 3.8 Flash call with OpenRouter web search. `researcher_prompt.md` is not in this repository.
-- Verification of the sources the researcher cites (in a test, most cited article URLs of one run did not load).
+- Verification of the sources the researcher cites (in one test, most cited article URLs did not load).
 - The admin front, the Supabase schema as a SQL file, and responsive checks of generated pages.
+- A job queue: jobs run inside the web process, so a restart interrupts the ones in progress (they are marked failed at the next start).
+
+### Production API (`backend/landing_app.py`)
+
+A separate FastAPI app that exposes **only** the routes below, not the original generation routes (which would let anyone use the configured API key). Every `/api/landing` call needs the header `X-Admin-Key`; with `LANDING_ADMIN_KEY` unset the API answers 503.
+
+| Route | Role |
+| --- | --- |
+| `GET /health` | health check |
+| `POST /api/landing` | start a page: `domain`, `language` (`fr`/`en`), `style` (`screenshot`/`outline`), optional `job_posting_url`, `screenshot_data_url` (for sites that block the capture), `author_name`. Answers 202 with the page URL |
+| `GET /api/landing`, `GET /api/landing/{id}` | list pages, or one page with its status, template version and content with sources |
+| `PATCH /api/landing/{id}/content` | edit one value by hand |
+| `POST /api/landing/{id}/retouch` | retouch agent: `instruction` in plain language, produces a new template version, the previous one keeps serving if it fails |
+
+Domains must resolve to public addresses. Statuses: `pending`, `capturing`, `coding`, `researching`, `ready`, `failed`.
+
+### Deploying the API (Railway)
+
+1. New service from this repository, branch `feat/productize`, **root directory `backend`**. `backend/railway.json` selects `Dockerfile.landing` and the `/health` check.
+2. Set the variables listed in `backend/.env.landing.example`. Generate `LANDING_ADMIN_KEY` with a random 32+ character value.
+3. Check `GET /health`, then call the API with the header.
+
+The Netlify site (`site/`) only serves finished pages and stays separate.
 
 ### Configuration
 

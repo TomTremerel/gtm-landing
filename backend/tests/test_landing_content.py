@@ -134,9 +134,7 @@ def test_mentions_is_whole_word_and_matches_file_names() -> None:
 
 
 def test_researcher_prompt_table_matches_slot_limits() -> None:
-    prompt = Path(__file__).resolve().parents[3] / "researcher_prompt.md"
-    if not prompt.exists():
-        pytest.skip("researcher_prompt.md is outside this checkout")
+    prompt = Path(__file__).resolve().parents[1] / "prompts" / "researcher.md"
     rows = re.findall(r"^\| ([a-z0-9_]+) \| .*\| (\d+) \|$", prompt.read_text(), re.M)
     table = {slot: int(n) for slot, n in rows}
     expected = {s: n for s, n in SLOT_LIMITS.items() if not s.startswith("lookalike_")}

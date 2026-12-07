@@ -5,15 +5,25 @@ backend and the Netlify functions hold it, never a browser.
 """
 
 import os
+import re
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
 import httpx
 
+_UUID_RE = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", re.I)
 JOB_STATUSES = ("pending", "capturing", "coding", "researching", "ready", "failed")
 
 
 class StoreError(Exception):
     pass
+
+
+def _uuid(job_id: str) -> str:
+    """Job ids end up in PostgREST query strings: only accept a plain UUID."""
+    if not _UUID_RE.match(job_id):
+        raise ValueError(f"not a uuid: {job_id!r}")
+    return job_id
 
 
 class LandingStore:
@@ -61,7 +71,7 @@ class LandingStore:
             raise ValueError(f"unknown status {status!r}")
         await self._request(
             "PATCH",
-            f"/lp_jobs?id=eq.{job_id}",
+            f"/lp_jobs?id=eq.{_uuid(job_id)}",
             json={"status": status, "error": error, "updated_at": "now()"},
         )
 
@@ -69,6 +79,7 @@ class LandingStore:
         self, job_id: str, *, html: str, model: str, validation_errors: list[str], screenshot_path: str | None = None
     ) -> int:
         """Store a new template version and make it the current one. Returns the version."""
+        _uuid(job_id)
         latest = await self._request(
             "GET", f"/lp_templates?job_id=eq.{job_id}&select=version&order=version.desc&limit=1"
         )
@@ -109,4 +120,62 @@ class LandingStore:
             "/lp_content?on_conflict=job_id,slot",
             headers={"Prefer": "resolution=merge-duplicates"},
             json=rows,
+        )
+
+    async def update_job(self, job_id: str, **fields: str) -> None:
+        """Change editable job fields (cta_url, cta_label, author_name)."""
+        allowed = {"cta_url", "cta_label", "author_name"}
+        if not fields or not set(fields) <= allowed:
+            raise ValueError(f"only {sorted(allowed)} can be updated")
+        await self._request(
+            "PATCH", f"/lp_jobs?id=eq.{_uuid(job_id)}", json={**fields, "updated_at": "now()"}
+        )
+
+    async def list_jobs(self, limit: int = 50) -> list[dict[str, Any]]:
+        return await self._request("GET", f"/lp_jobs?select=*&order=created_at.desc&limit={int(limit)}")
+
+    async def get_job(self, job_id: str) -> dict[str, Any] | None:
+        rows = await self._request("GET", f"/lp_jobs?id=eq.{_uuid(job_id)}&select=*&limit=1")
+        return rows[0] if rows else None
+
+    async def get_content(self, job_id: str) -> list[dict[str, Any]]:
+        return await self._request(
+            "GET",
+            f"/lp_content?job_id=eq.{_uuid(job_id)}"
+            "&select=slot,value,kind,confidence,source_urls,evidence_quote,research_model",
+        )
+
+    async def get_current_template(self, job_id: str) -> dict[str, Any] | None:
+        rows = await self._request(
+            "GET",
+            f"/lp_templates?job_id=eq.{_uuid(job_id)}&is_current=eq.true"
+            "&select=version,html,model,validation_errors&limit=1",
+        )
+        return rows[0] if rows else None
+
+    async def set_content_value(self, job_id: str, slot: str, value: str | None) -> None:
+        """Admin edit of one value: it becomes a fact stated by the admin, with no source to show."""
+        await self._request(
+            "POST",
+            "/lp_content?on_conflict=job_id,slot",
+            headers={"Prefer": "resolution=merge-duplicates"},
+            json={
+                "job_id": _uuid(job_id),
+                "slot": slot,
+                "value": value,
+                "kind": "fact" if value else "unknown",
+                "confidence": "high" if value else "low",
+                "source_urls": [],
+                "evidence_quote": None,
+                "research_model": "admin",
+            },
+        )
+
+    async def fail_stale_jobs(self, older_than_minutes: int = 30) -> None:
+        """Jobs run inside the web process: after a restart, the ones left in progress will never finish."""
+        cutoff = (datetime.now(timezone.utc) - timedelta(minutes=older_than_minutes)).isoformat()
+        await self._request(
+            "PATCH",
+            f"/lp_jobs?status=in.(pending,capturing,coding,researching)&updated_at=lt.{cutoff.replace('+', '%2B')}",
+            json={"status": "failed", "error": "interrupted by a restart"},
         )

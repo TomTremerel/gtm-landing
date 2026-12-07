@@ -75,3 +75,43 @@ async def test_save_content_upserts_every_slot() -> None:
 async def test_http_error_carries_status_and_body() -> None:
     with pytest.raises(StoreError, match="401.*bad key"):
         await _store(lambda r: httpx.Response(401, text="bad key")).set_status(JOB_ID, "ready")
+
+
+@pytest.mark.asyncio
+async def test_ids_are_checked_before_reaching_a_query_string() -> None:
+    store = _store(lambda r: httpx.Response(200, json=[]))
+    for call in (store.get_job, store.get_content, store.get_current_template):
+        with pytest.raises(ValueError):
+            await call("x&select=*")
+    with pytest.raises(ValueError):
+        await store.set_content_value("../etc", "icp_summary", "v")
+
+
+@pytest.mark.asyncio
+async def test_update_job_only_touches_editable_fields() -> None:
+    seen: list[httpx.Request] = []
+    store = _store(lambda r: (seen.append(r), httpx.Response(204))[1])
+    await store.update_job(JOB_ID, cta_url="mailto:a@b.co")
+    assert seen[0].method == "PATCH" and json.loads(seen[0].content)["cta_url"] == "mailto:a@b.co"
+    with pytest.raises(ValueError):
+        await store.update_job(JOB_ID, status="ready")  # type: ignore[arg-type]
+
+
+@pytest.mark.asyncio
+async def test_admin_edit_is_an_upsert_marked_as_admin() -> None:
+    seen: list[httpx.Request] = []
+    store = _store(lambda r: (seen.append(r), httpx.Response(201))[1])
+    await store.set_content_value(JOB_ID, "icp_summary", "Mon texte")
+    body = json.loads(seen[0].content)
+    assert "on_conflict=job_id,slot" in str(seen[0].url) and body["research_model"] == "admin" and body["kind"] == "fact"
+    await store.set_content_value(JOB_ID, "icp_summary", None)
+    assert json.loads(seen[1].content)["kind"] == "unknown"
+
+
+@pytest.mark.asyncio
+async def test_stale_jobs_are_failed_with_a_cutoff_in_the_url() -> None:
+    seen: list[httpx.Request] = []
+    store = _store(lambda r: (seen.append(r), httpx.Response(204))[1])
+    await store.fail_stale_jobs(30)
+    url = str(seen[0].url)
+    assert "status=in.(pending,capturing,coding,researching)" in url and "updated_at=lt." in url and "+" not in url.split("updated_at=")[1]

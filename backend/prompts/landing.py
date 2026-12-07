@@ -7,7 +7,7 @@ from prompts.policies import build_selected_stack_policy, build_user_image_polic
 
 # Single source of truth for the variables of a landing page. The researcher
 # agent fills RESEARCH_SLOTS, the caller provides STATIC_SLOTS. Keep the names
-# in sync with the slot table of gtm-landing/researcher_prompt.md.
+# in sync with the slot table of prompts/researcher.md.
 STATIC_SLOTS = ("author_name", "cta_label", "cta_url", "repo_label", "repo_url", "logo_url", "image_1_url", "image_2_url")
 LOOKALIKE_COUNT = 5
 COMPETITOR_COUNT = 3
@@ -39,7 +39,7 @@ ALL_SLOTS_ORDERED = (*STATIC_SLOTS, *RESEARCH_SLOTS)
 ALL_SLOTS = frozenset(ALL_SLOTS_ORDERED)
 
 # Max characters per researcher slot. Must match the slot table of
-# gtm-landing/researcher_prompt.md (a test checks it).
+# prompts/researcher.md (a test checks it).
 LOOKALIKE_CANDIDATES = 8
 SLOT_LIMITS: dict[str, int] = {
     "company_name": 40,
@@ -269,4 +269,30 @@ The page is written in French. Use <html lang="fr">. Wherever this brief names a
     return [
         {"role": "system", "content": system_prompt.SYSTEM_PROMPT},
         {"role": "user", "content": user_content},
+    ]
+
+
+def build_retouch_messages(html: str, instruction: str) -> list[ChatCompletionMessageParam]:
+    """Ask for a modified version of an existing template. The validator stays the safety net."""
+    slots = ", ".join(placeholder(slot) for slot in ALL_SLOTS_ORDERED)
+    user_prompt = f"""
+Here is an HTML + Tailwind landing page template with placeholders. Apply this change request and return the COMPLETE modified HTML:
+
+<change_request>
+{instruction}
+</change_request>
+
+Rules, all mandatory:
+- Change only what the request asks for. Keep everything else as it is.
+- Keep every placeholder ({slots}) present at least once, and add no other placeholder. Placeholders only in text content and href, plus the three allowed <img src> (logo_url, image_1_url, image_2_url).
+- Keep the data-if attributes, the section ids (icp, persona, customers, competitors, lookalikes) and the fixed texts. Do not add visible text of your own.
+- Keep the page responsive.
+
+<current_html>
+{html}
+</current_html>
+"""
+    return [
+        {"role": "system", "content": system_prompt.SYSTEM_PROMPT},
+        {"role": "user", "content": user_prompt},
     ]

@@ -1,0 +1,184 @@
+"""One proposal page, end to end: reference, template, research, content, ready.
+
+Jobs run inside the web process (asyncio background tasks) and report progress through
+lp_jobs.status; landing_store.fail_stale_jobs cleans up the ones a restart interrupted.
+"""
+
+import asyncio
+import logging
+import os
+from dataclasses import dataclass
+from datetime import date
+from typing import Any
+
+from openai import AsyncOpenAI
+
+from landing_content import (
+    build_content,
+    build_cta_mailto,
+    fetch_design_tokens,
+    fetch_employer_pages,
+    find_images,
+    find_logo,
+    image_slots,
+    logo_slot,
+)
+from landing_research import run_research
+from landing_snapshot import snapshot_outline
+from landing_store import LandingStore
+from landing_template import capture_slices, generate_template, retouch_template
+
+logger = logging.getLogger("landing")
+STYLES = ("screenshot", "outline")
+CTA_LABELS = {"fr": "Répondre à {author}", "en": "Reply to {author}"}
+
+
+@dataclass
+class Settings:
+    openrouter_key: str
+    openrouter_base_url: str
+    screenshot_key: str
+    cta_email: str
+    author_name: str
+    page_base_url: str
+    template_model: str = "anthropic/claude-sonnet-5.5"
+    research_model: str = "google/gemini-3.8-flash"
+
+    @classmethod
+    def from_env(cls) -> "Settings":
+        return cls(
+            openrouter_key=os.environ["OPENAI_API_KEY"],
+            openrouter_base_url=os.environ.get("OPENAI_BASE_URL", "https://openrouter.ai/api/v1"),
+            screenshot_key=os.environ.get("SCREENSHOTONE_ACCESS_KEY", ""),
+            cta_email=os.environ["CTA_EMAIL"],
+            author_name=os.environ.get("AUTHOR_NAME", "Tom"),
+            page_base_url=os.environ["PUBLIC_PAGE_BASE_URL"].rstrip("/"),
+            template_model=os.environ.get("TEMPLATE_MODEL", "anthropic/claude-sonnet-5.5"),
+            research_model=os.environ.get("RESEARCH_MODEL", "google/gemini-3.8-flash"),
+        )
+
+
+@dataclass
+class JobRequest:
+    domain: str
+    language: str = "fr"
+    style: str = "screenshot"
+    job_posting_url: str | None = None
+    # A screenshot sent by the caller, for sites that block the capture service.
+    screenshot_data_url: str | None = None
+    author_name: str | None = None
+
+
+class Pipeline:
+    def __init__(self, store: LandingStore, settings: Settings, llm: Any | None = None, max_parallel: int = 2):
+        self.store = store
+        self.settings = settings
+        self.llm = llm or AsyncOpenAI(
+            api_key=settings.openrouter_key, base_url=settings.openrouter_base_url, timeout=900
+        )
+        self._slots = asyncio.Semaphore(max_parallel)
+        self._tasks: set[asyncio.Task[None]] = set()
+
+    def page_url(self, job_id: str) -> str:
+        return f"{self.settings.page_base_url.rstrip('/')}/{job_id}"
+
+    async def create(self, request: JobRequest) -> str:
+        author = request.author_name or self.settings.author_name
+        return await self.store.create_job(
+            domain=request.domain,
+            author_name=author,
+            cta_label=CTA_LABELS.get(request.language, CTA_LABELS["en"]).format(author=author),
+            cta_url=build_cta_mailto(self.settings.cta_email, None, author, request.language),
+            job_posting_url=request.job_posting_url,
+        )
+
+    def start(self, job_id: str, request: JobRequest) -> None:
+        self._spawn(self.run(job_id, request))
+
+    def start_retouch(self, job_id: str, instruction: str) -> None:
+        self._spawn(self.retouch(job_id, instruction))
+
+    def _spawn(self, coroutine: Any) -> None:
+        task = asyncio.ensure_future(coroutine)
+        self._tasks.add(task)  # keep a reference: a bare task can be garbage collected mid-run
+        task.add_done_callback(self._tasks.discard)
+
+    # --- steps (separate methods so tests can replace the network ones) ---
+
+    async def reference_inputs(self, request: JobRequest, pages: dict[str, str]) -> dict[str, Any]:
+        """The style reference given to the template model: screenshots + measured tokens, or a rendered outline."""
+        if request.style == "outline":
+            return {"images": [], "page_outline": await snapshot_outline(f"https://{request.domain}")}
+        images = (
+            [request.screenshot_data_url]
+            if request.screenshot_data_url
+            else await capture_slices(request.domain, self.settings.screenshot_key)
+        )
+        return {"images": images, "design_tokens": await fetch_design_tokens(request.domain, pages)}
+
+    async def research(self, request: JobRequest, pages: dict[str, str]) -> dict[str, Any]:
+        raw, cost = await run_research(
+            domain=request.domain,
+            today=date.today(),
+            language=request.language,
+            job_posting_url=request.job_posting_url,
+            pages=pages,
+            api_key=self.settings.openrouter_key,
+            base_url=self.settings.openrouter_base_url,
+            model=self.settings.research_model,
+        )
+        logger.info("research %s cost $%.3f", request.domain, cost)
+        return raw
+
+    # --- jobs ---
+
+    async def run(self, job_id: str, request: JobRequest) -> None:
+        try:
+            async with self._slots:
+                await self._run(job_id, request)
+        except Exception as error:
+            logger.exception("job %s failed", job_id)
+            await self.store.set_status(job_id, "failed", str(error)[:500])
+
+    async def _run(self, job_id: str, request: JobRequest) -> None:
+        await self.store.set_status(job_id, "capturing")
+        pages = await fetch_employer_pages(request.domain)
+        reference = await self.reference_inputs(request, pages)
+
+        await self.store.set_status(job_id, "coding")
+        html = await generate_template(self.llm, self.settings.template_model, language=request.language, **reference)
+        await self.store.save_template(job_id, html=html, model=self.settings.template_model, validation_errors=[])
+
+        await self.store.set_status(job_id, "researching")
+        raw = await self.research(request, pages)
+        content = build_content(raw, pages, date.today())
+        if content.rejected or content.too_long:
+            logger.info("job %s: rejected=%s too_long=%s", job_id, content.rejected, content.too_long)
+        rows = [*content.slots, *image_slots(await find_images(request.domain, pages), f"https://{request.domain}")]
+        if logo := await find_logo(request.domain, pages):
+            rows.append(logo_slot(logo, f"https://{request.domain}"))
+        await self.store.save_content(job_id, rows, self.settings.research_model)
+
+        company = next((s["value"] for s in content.slots if s["slot"] == "company_name"), None)
+        author = request.author_name or self.settings.author_name
+        await self.store.update_job(
+            job_id, cta_url=build_cta_mailto(self.settings.cta_email, company, author, request.language)
+        )
+        await self.store.set_status(job_id, "ready")
+
+    async def retouch(self, job_id: str, instruction: str) -> None:
+        """New template version from the current one. On failure the page keeps serving the previous version."""
+        try:
+            async with self._slots:
+                current = await self.store.get_current_template(job_id)
+                if current is None:
+                    raise ValueError("this job has no template to retouch")
+                await self.store.set_status(job_id, "coding")
+                html = await retouch_template(self.llm, self.settings.template_model, current["html"], instruction)
+                await self.store.save_template(
+                    job_id, html=html, model=self.settings.template_model, validation_errors=[]
+                )
+                await self.store.set_status(job_id, "ready")
+        except Exception as error:
+            logger.exception("retouch %s failed", job_id)
+            await self.store.set_status(job_id, "ready", f"retouch failed: {str(error)[:400]}")
