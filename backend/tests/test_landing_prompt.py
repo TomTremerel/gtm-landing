@@ -16,7 +16,7 @@ def _valid_html() -> str:
 
 
 def test_slot_names_are_unique_and_counted() -> None:
-    assert len(ALL_SLOTS_ORDERED) == len(ALL_SLOTS) == 6 + 12 + 9 + 15
+    assert len(ALL_SLOTS_ORDERED) == len(ALL_SLOTS) == 8 + 12 + 9 + 15
 
 
 def test_valid_html_passes() -> None:
@@ -72,3 +72,19 @@ def test_prompt_lists_every_slot_and_sends_images() -> None:
     for slot in ALL_SLOTS_ORDERED:
         assert placeholder(slot) in text
     assert "Use the exact text from the screenshot" not in text
+
+
+def test_french_prompt_lists_every_fixed_text_translation() -> None:
+    from prompts.landing import FIXED_TEXTS, build_landing_prompt_messages
+
+    assert set(FIXED_TEXTS) == set(__import__("prompts.landing", fromlist=["x"]).FIXED_TEXTS_FR)
+    text = build_landing_prompt_messages([], "fr")[1]["content"][-1]["text"]
+    assert 'lang="fr"' in text and "Qui achète" in text
+    assert "Language: French" not in build_landing_prompt_messages([], "en")[1]["content"][-1]["text"]
+
+
+def test_photo_images_are_allowed_only_with_their_slots() -> None:
+    ok = _valid_html().replace("</body>", '<img src="{{image_1_url}}" alt=""></body>')
+    assert validate_landing_html(ok) == []
+    bad = ok.replace("{{image_1_url}}", "https://x.co/a.jpg")
+    assert any("<img>" in e for e in validate_landing_html(bad))

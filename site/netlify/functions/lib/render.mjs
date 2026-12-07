@@ -8,7 +8,7 @@ const escapeHtml = (text) => text.replace(/[&<>"']/g, (c) => ESCAPES[c]);
 function cleanValue(slot, value) {
   const text = (value ?? "").trim();
   if (slot === "cta_url") return /^(mailto:|https:\/\/)/i.test(text) ? text : "";
-  if (slot === "logo_url" || slot === "repo_url") return /^https:\/\//i.test(text) ? text : "";
+  if (slot === "logo_url" || slot === "repo_url" || /^image_\d+_url$/.test(slot)) return /^https:\/\//i.test(text) ? text : "";
   if (slot.endsWith("_domain")) return /^[a-z0-9.-]+$/i.test(text) ? text : "";
   // The researcher separates list items with "|".
   return text.replace(/\s*\|\s*/g, " · ");

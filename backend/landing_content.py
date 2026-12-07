@@ -5,6 +5,7 @@ on hypotheses, lengths, "not already a customer", signal freshness). This module
 enforces them in code, so the page never shows content that breaks them.
 """
 
+import html as html_lib
 import re
 from urllib.parse import quote, urljoin
 from dataclasses import dataclass, field
@@ -254,20 +255,81 @@ async def find_logo(domain: str, pages: dict[str, str]) -> str | None:
     return None
 
 
+MIN_IMAGE_BYTES = 40_000
+_IMG_SRC_RE = re.compile(r"""<img\b[^>]*?\b(?:src|data-src)=(?:"([^"]+)"|'([^']+)')""", re.I)
+_OG_IMAGE_RE = re.compile(r"""<meta\b[^>]*property=["']og:image["'][^>]*content=["']([^"']+)["']""", re.I)
+_NOT_A_PHOTO_RE = re.compile(r"logo|icon|favicon|sprite|avatar|badge|payment|flag", re.I)
+
+
+def image_candidates(home_html: str, base_url: str) -> list[str]:
+    """Raster image URLs in page order, without logos and icons; the og:image comes last as a fallback."""
+    found = [m[1] or m[2] for m in _IMG_SRC_RE.finditer(home_html)] + _OG_IMAGE_RE.findall(home_html)
+    urls = (urljoin(base_url, html_lib.unescape(src.strip())) for src in found if not src.startswith("data:"))
+    return list(
+        dict.fromkeys(
+            url
+            for url in urls
+            if url.startswith("https://")
+            and url.split("?")[0].lower().endswith((".jpg", ".jpeg", ".png", ".webp"))
+            and not _NOT_A_PHOTO_RE.search(url.rsplit("/", 1)[-1])
+        )
+    )
+
+
+async def find_images(domain: str, pages: dict[str, str], count: int = 2) -> list[str]:
+    """The first `count` candidates that load as images of at least MIN_IMAGE_BYTES (logo walls and icons are smaller)."""
+    base = f"https://{_host(domain)}"
+    home = pages.get(base)
+    if home is None:
+        return []
+    headers = {"User-Agent": "Mozilla/5.0 (compatible; landing-research/1.0)"}
+    chosen: list[str] = []
+    async with httpx.AsyncClient(timeout=15, follow_redirects=True, headers=headers) as client:
+        for url in image_candidates(home, base + "/"):
+            if len(chosen) == count:
+                break
+            try:
+                response = await client.head(url)
+            except httpx.HTTPError:
+                continue
+            size = int(response.headers.get("content-length") or 0)
+            if response.status_code == 200 and response.headers.get("content-type", "").startswith("image/") and size >= MIN_IMAGE_BYTES:
+                chosen.append(str(response.url))
+    return chosen
+
+
+def image_slots(urls: list[str], source_url: str) -> list[Slot]:
+    """lp_content rows image_1_url, image_2_url, declared by the employer's own page."""
+    return [
+        {"slot": f"image_{n}_url", "value": url, "kind": "fact", "confidence": "medium", "source_urls": [source_url], "evidence_quote": None}
+        for n, url in enumerate(urls, start=1)
+    ]
+
+
 def logo_slot(logo_url: str, source_url: str) -> Slot:
     """A lp_content row for the logo, declared by the employer's own page."""
     return {"slot": "logo_url", "value": logo_url, "kind": "fact", "confidence": "medium", "source_urls": [source_url], "evidence_quote": None}
 
 
-def build_cta_mailto(to: str, company_name: str | None, author_name: str) -> str:
+def build_cta_mailto(to: str, company_name: str | None, author_name: str, language: str = "en") -> str:
     """mailto: link that opens the visitor's mail client with a ready-to-send reply to the author."""
-    company = company_name or "your team"
-    subject = f"Re: your proposal for {company}"
-    body = (
-        f"Hi {author_name},\r\n\r\n"
-        f"I looked at your proposal for {company} and I would like to talk about it.\r\n"
-        "Are you free for a short call this week?\r\n\r\n"
-        "Best,\r\n"
-    )
+    if language == "fr":
+        company = company_name or "votre équipe"
+        subject = f"Re : votre proposition pour {company}"
+        body = (
+            f"Bonjour {author_name},\r\n\r\n"
+            f"J'ai lu votre proposition pour {company} et j'aimerais en discuter.\r\n"
+            "Seriez-vous disponible pour un court échange cette semaine ?\r\n\r\n"
+            "Bien cordialement,\r\n"
+        )
+    else:
+        company = company_name or "your team"
+        subject = f"Re: your proposal for {company}"
+        body = (
+            f"Hi {author_name},\r\n\r\n"
+            f"I looked at your proposal for {company} and I would like to talk about it.\r\n"
+            "Are you free for a short call this week?\r\n\r\n"
+            "Best,\r\n"
+        )
     # quote() with safe="" encodes spaces as %20 and newlines as %0D%0A, as mailto requires.
     return f"mailto:{to}?subject={quote(subject, safe='')}&body={quote(body, safe='')}"

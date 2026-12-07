@@ -8,7 +8,7 @@ from prompts.policies import build_selected_stack_policy, build_user_image_polic
 # Single source of truth for the variables of a landing page. The researcher
 # agent fills RESEARCH_SLOTS, the caller provides STATIC_SLOTS. Keep the names
 # in sync with the slot table of gtm-landing/researcher_prompt.md.
-STATIC_SLOTS = ("author_name", "cta_label", "cta_url", "repo_label", "repo_url", "logo_url")
+STATIC_SLOTS = ("author_name", "cta_label", "cta_url", "repo_label", "repo_url", "logo_url", "image_1_url", "image_2_url")
 LOOKALIKE_COUNT = 5
 COMPETITOR_COUNT = 3
 RESEARCH_SLOTS = (
@@ -94,11 +94,36 @@ FIXED_TEXTS = (
     "How they differ",
 )
 
+# Fixed texts in French, keyed by the English text. Used when the page is written in French.
+FIXED_TEXTS_FR = {
+    BANNER_TEXT: (
+        f"Proposition non officielle de {placeholder('author_name')} pour l'équipe "
+        f"{placeholder('company_name')}. Aucun lien avec {placeholder('company_name')}."
+    ),
+    "Who you sell to (my estimate)": "À qui vous vendez (mon estimation)",
+    "Industries": "Secteurs",
+    "Typical size": "Taille type",
+    "Buying triggers": "Déclencheurs d'achat",
+    "Why I think so": "Pourquoi je le pense",
+    "Who buys": "Qui achète",
+    "Their pains": "Leurs irritants",
+    "Customers you show publicly": "Clients que vous affichez publiquement",
+    "Companies that may fit": "Entreprises qui pourraient correspondre",
+    "Why they fit": "Pourquoi elles correspondent",
+    "ICP": "ICP",
+    "Persona": "Persona",
+    "Customers": "Clients",
+    "Competitors": "Concurrents",
+    "Lookalikes": "Similaires",
+    "Who you compete with": "Vos concurrents",
+    "How they differ": "En quoi ils diffèrent",
+}
+
 _PLACEHOLDER_RE = re.compile(r"\{\{\s*([a-z0-9_]+)\s*\}\}")
 _DATA_IF_RE = re.compile(r'data-if="([^"]*)"')
 _ATTR_WITH_PLACEHOLDER_RE = re.compile(r'([\w:-]+)\s*=\s*"[^"]*\{\{[^"]*"')
-# The only image allowed: the header logo, whose src is exactly the logo_url slot.
-_LOGO_IMG_RE = re.compile(r'<img\b[^>]*\bsrc="\{\{logo_url\}\}"[^>]*>', re.IGNORECASE)
+# The only images allowed: the header logo and the two site photos, whose src is exactly their slot.
+_SLOT_IMG_RE = re.compile(r'<img\b[^>]*\bsrc="\{\{(?:logo_url|image_[12]_url)\}\}"[^>]*>', re.IGNORECASE)
 
 
 def validate_landing_html(html: str) -> list[str]:
@@ -119,7 +144,7 @@ def validate_landing_html(html: str) -> list[str]:
     if unknown_data_if:
         errors.append(f"unknown data-if slots: {', '.join(unknown_data_if)}")
 
-    html_without_logo = _LOGO_IMG_RE.sub("", html)
+    html_without_logo = _SLOT_IMG_RE.sub("", html)
     bad_attrs = sorted(
         {
             name
@@ -131,13 +156,14 @@ def validate_landing_html(html: str) -> list[str]:
         errors.append(f"placeholders are only allowed in text and href, found in: {', '.join(bad_attrs)}")
 
     if re.search(r"<img\b", html_without_logo, re.IGNORECASE):
-        errors.append('<img> is only allowed for the header logo: <img src="{{logo_url}}">')
+        errors.append('<img> is only allowed with src="{{logo_url}}", "{{image_1_url}}" or "{{image_2_url}}"')
 
     return errors
 
 
 def build_landing_prompt_messages(
     image_data_urls: list[str],
+    language: str = "en",
 ) -> list[ChatCompletionMessageParam]:
     slot_list = "\n".join(f"  - {placeholder(slot)}" for slot in ALL_SLOTS_ORDERED)
     fixed_texts = "\n".join(f"  - {text}" for text in FIXED_TEXTS)
@@ -158,7 +184,7 @@ A proposal page that a job candidate sends to the company shown in the screensho
 - Write the placeholders literally in the HTML. Never write sample text, lorem ipsum, or the company's own wording in their place.
 - Use ONLY these slot names, and use EACH of them at least once:
 {slot_list}
-- Placeholders may appear in text content and in exactly three kinds of href: href="{placeholder("cta_url")}", href="{placeholder("repo_url")}" (closing band only) and href="https://{lookalike_example}" (one per lookalike). Plus one image: src="{placeholder("logo_url")}" on the header logo. Never in class, style, alt, id, title, other src or script.
+- Placeholders may appear in text content and in exactly three kinds of href: href="{placeholder("cta_url")}", href="{placeholder("repo_url")}" (closing band only) and href="https://{lookalike_example}" (one per lookalike). Plus images: src="{placeholder("logo_url")}" on the header logo, src="{placeholder("image_1_url")}" and src="{placeholder("image_2_url")}" on the two photos (see Images). Never in class, style, alt, id, title, other src or script.
 - Values are short: a phrase or one sentence, rarely above 150 characters. Make them prominent (large type, generous spacing) rather than dense. Still let every block grow with its text: no fixed heights, no line clamping, no truncation.
 
 ## Hide empty blocks
@@ -184,10 +210,17 @@ The navigation labels are "ICP", "Persona", "Customers", "Competitors" and "Look
 8. Lookalikes ("Companies that may fit"): {LOOKALIKE_COUNT} cards in the style of the screenshot's card or feature grid. Each card shows name, domain as a link, and "Why they fit" with the why text.
 9. Closing band: {placeholder("repo_label")} as a button linking to {placeholder("repo_url")} (not to cta_url), styled like the screenshot's closing call to action. The header and hero buttons keep {placeholder("cta_label")} and {placeholder("cta_url")}.
 
+## Images
+
+Two real photos from the company's own site are provided at render time and may be missing:
+- {placeholder("image_1_url")}: the hero visual. Put it where the screenshot's hero shows its main picture, as <img src="{placeholder("image_1_url")}" alt="" loading="lazy">, in the screenshot's picture frame style (radius, shadow, border), with object-cover inside a box of fixed aspect ratio. If the screenshot's hero has no picture, still place it as a framed visual beside or under the title.
+- {placeholder("image_2_url")}: a second framed photo, in the persona section or the closing band, same treatment.
+Put data-if="image_1_url" (or "image_2_url") on the picture's wrapper element, so no empty frame remains and the layout still looks complete without it. Never write alt text, since it would be visible fixed text.
+
 ## Visual rules
 
 - Reproduce the screenshot's look closely: same palette, fonts (use the closest Google Font), spacing scale, radius, shadow, button shapes, section backgrounds, and a responsive layout that works on mobile.
-- The header logo is the ONLY <img>. Do not recreate the company's logo, photos or illustrations anywhere else. Use CSS shapes, gradients and Font Awesome icons for decoration.
+- The only <img> elements are the header logo and the two photos described in Images. Do not recreate the company's logo, photos or illustrations anywhere else. Use CSS shapes, gradients and Font Awesome icons for the rest of the decoration.
 - Give the ICP, persona, customers and lookalikes sections the ids icp, persona, customers, competitors and lookalikes (the navigation targets), with scroll-margin-top so the sticky header does not hide them.
 - Do not call extract_assets or generate_images.
 - {build_user_image_policy(False)}
@@ -197,6 +230,14 @@ The navigation labels are "ICP", "Persona", "Customers", "Competitors" and "Look
 Check that every slot above appears at least once, that no other placeholder exists, and that no visible text is outside placeholders and fixed texts.
 """
 
+    if language == "fr":
+        table = "\n".join(f"  - {en!r} -> {fr!r}" for en, fr in FIXED_TEXTS_FR.items())
+        user_prompt += f"""
+## Language: French
+
+The page is written in French. Use <html lang="fr">. Wherever this brief names a fixed text (in the banner, headings, labels and navigation), write its French version from this table, verbatim. Placeholders stay unchanged, and nothing else is translated or added:
+{table}
+"""
     user_content: list[ChatCompletionContentPartParam] = [
         {"type": "image_url", "image_url": {"url": url, "detail": "high"}}
         for url in image_data_urls

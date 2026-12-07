@@ -176,3 +176,30 @@ def test_logo_candidates_prefer_svg_then_largest_and_resolve_urls() -> None:
     ]
     assert logo_candidates("<p>no icons</p>", "https://acme.com/") == []
     assert logo_slot("https://a.co/l.png", "https://a.co")["slot"] == "logo_url"
+
+
+def test_cta_mailto_french() -> None:
+    from urllib.parse import parse_qs, urlparse
+
+    from landing_content import build_cta_mailto
+
+    q = parse_qs(urlparse(build_cta_mailto("a@b.co", "Combo", "Tom", "fr")).query)
+    assert q["subject"] == ["Re : votre proposition pour Combo"] and q["body"][0].startswith("Bonjour Tom")
+
+
+def test_image_candidates_keep_photos_only_and_resolve_urls() -> None:
+    from landing_content import image_candidates, image_slots
+
+    html = (
+        '<meta property="og:image" content="https://cdn.co/og.jpg">'
+        '<img src="/media/team.webp?x=1&amp;y=2"><img src="https://cdn.co/Logo-acme.svg">'
+        '<img data-src="https://cdn.co/office.jpg"><img src="https://cdn.co/logo-wall.png">'
+        '<img src="http://cdn.co/insecure.jpg"><img src="data:image/png;base64,AAA">'
+        '<img src="/media/team.webp?x=1&amp;y=2">'
+    )
+    assert image_candidates(html, "https://acme.com/") == [
+        "https://acme.com/media/team.webp?x=1&y=2",
+        "https://cdn.co/office.jpg",
+        "https://cdn.co/og.jpg",
+    ]
+    assert [s["slot"] for s in image_slots(["https://a/1.jpg", "https://a/2.jpg"], "https://a")] == ["image_1_url", "image_2_url"]
