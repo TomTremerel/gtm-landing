@@ -8,6 +8,7 @@ enforces them in code, so the page never shows content that breaks them.
 import html as html_lib
 import re
 from urllib.parse import quote, urljoin
+from collections import Counter
 from dataclasses import dataclass, field
 from datetime import date
 from typing import Any
@@ -304,6 +305,49 @@ def image_slots(urls: list[str], source_url: str) -> list[Slot]:
         {"slot": f"image_{n}_url", "value": url, "kind": "fact", "confidence": "medium", "source_urls": [source_url], "evidence_quote": None}
         for n, url in enumerate(urls, start=1)
     ]
+
+
+_GENERIC_FONTS = {"sans-serif", "serif", "monospace", "inherit", "initial", "system-ui", "cursive", "arial", "helvetica", "times new roman"}
+_STYLESHEET_RE = re.compile(r"<link\b[^>]*rel=[\"']stylesheet[\"'][^>]*>", re.I)
+MAX_STYLESHEETS = 3
+
+
+def parse_design_tokens(css: str) -> str:
+    """The fonts, colors and corner radii a stylesheet uses most, as prompt text ('' when nothing is found)."""
+    fonts = Counter(
+        family.strip().strip("\"'")
+        for value in re.findall(r"font-family:\s*([^;}]+)", css)
+        for family in value.split(",")[:1]
+    )
+    colors = Counter(c.lower() for c in re.findall(r"#[0-9a-fA-F]{6}\b", css))
+    radii = Counter(r.strip() for r in re.findall(r"border-radius:\s*([^;}]+)", css) if r.strip().count(" ") == 0)
+    top_fonts = [f for f, _ in fonts.most_common() if f.lower() not in _GENERIC_FONTS and not f.startswith("var(")][:3]
+    lines = [
+        ("Fonts, most used first", ", ".join(top_fonts)),
+        ("Colors, most used first", ", ".join(c for c, _ in colors.most_common(8))),
+        ("Corner radii", ", ".join(r for r, _ in radii.most_common(4))),
+    ]
+    return "\n".join(f"- {label}: {value}" for label, value in lines if value)
+
+
+async def fetch_design_tokens(domain: str, pages: dict[str, str]) -> str:
+    """Design tokens measured from the employer's own stylesheets, to complement the screenshots."""
+    base = f"https://{_host(domain)}"
+    home = pages.get(base)
+    if home is None:
+        return ""
+    hrefs = [urljoin(base + "/", _attr(tag, "href")) for tag in _STYLESHEET_RE.findall(home)]
+    headers = {"User-Agent": "Mozilla/5.0 (compatible; landing-research/1.0)"}
+    css = ""
+    async with httpx.AsyncClient(timeout=20, follow_redirects=True, headers=headers) as client:
+        for href in [h for h in hrefs if h.startswith("https://")][:MAX_STYLESHEETS]:
+            try:
+                response = await client.get(href)
+            except httpx.HTTPError:
+                continue
+            if response.status_code == 200:
+                css += response.text
+    return parse_design_tokens(css)
 
 
 def logo_slot(logo_url: str, source_url: str) -> Slot:

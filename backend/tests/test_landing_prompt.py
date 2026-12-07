@@ -88,3 +88,10 @@ def test_photo_images_are_allowed_only_with_their_slots() -> None:
     assert validate_landing_html(ok) == []
     bad = ok.replace("{{image_1_url}}", "https://x.co/a.jpg")
     assert any("<img>" in e for e in validate_landing_html(bad))
+
+
+def test_design_tokens_are_added_to_the_prompt_only_when_given() -> None:
+    with_tokens = build_landing_prompt_messages([], "en", "- Fonts, most used first: Inter")[1]["content"][-1]["text"]
+    assert "Measured from the company's own stylesheets" in with_tokens and "Fonts, most used first: Inter" in with_tokens
+    assert "Measured from" not in build_landing_prompt_messages([], "en")[1]["content"][-1]["text"]
+    assert "Fidelity (most important)" in with_tokens

@@ -164,10 +164,16 @@ def validate_landing_html(html: str) -> list[str]:
 def build_landing_prompt_messages(
     image_data_urls: list[str],
     language: str = "en",
+    design_tokens: str = "",
 ) -> list[ChatCompletionMessageParam]:
     slot_list = "\n".join(f"  - {placeholder(slot)}" for slot in ALL_SLOTS_ORDERED)
     fixed_texts = "\n".join(f"  - {text}" for text in FIXED_TEXTS)
     lookalike_example = placeholder("lookalike_1_domain")
+    measured_block = (
+        f"\nMeasured from the company's own stylesheets (use these values, they are exact):\n{design_tokens}\n"
+        if design_tokens
+        else ""
+    )
     user_prompt = f"""
 Generate the code for a landing page that copies the VISUAL STYLE of the provided screenshot(s): colors, typography, spacing, corner radius, shadows, button and card styles, layout rhythm. Do NOT copy its content.
 
@@ -217,6 +223,14 @@ Two real photos from the company's own site are provided at render time and may 
 - {placeholder("image_2_url")}: a second framed photo, in the persona section or the closing band, same treatment.
 Put data-if="image_1_url" (or "image_2_url") on the picture's wrapper element, so no empty frame remains and the layout still looks complete without it. Never write alt text, since it would be visible fixed text.
 
+## Fidelity (most important)
+
+The result must look like the same brand made this page, not like a generic template in the same colors.
+- Mirror the screenshot's composition: header style, hero layout (alignment, title size, weight, tracking and line count, button shapes, picture frame), the rhythm of section backgrounds, spacing and heading scale. Map each section of this brief onto the closest section layout visible in the screenshot (feature grid, card row, logo strip, closing band) and reuse its treatment.
+- Reuse the screenshot's decorative motifs (sparkles, doodles, underlines, badges, accent shapes, background tints) with CSS shapes, gradients and Font Awesome icons.
+- Use the brand's accent colors across sections the way the screenshot does, not only the neutral colors.
+- Typography: a display serif is for headings only. Paragraphs, summaries, labels, card text and buttons use the screenshot's text face (usually a sans-serif such as the measured text font), never the display serif. When a measured font name says "condensed" or "display", choose a narrow high-contrast Google Font for headings, with letter-spacing around -0.03em and line-height at or below 1.05, so headings are as tight and heavy as the screenshot's. Match the screenshot's heading size and weight.
+{measured_block}
 ## Visual rules
 
 - Reproduce the screenshot's look closely: same palette, fonts (use the closest Google Font), spacing scale, radius, shadow, button shapes, section backgrounds, and a responsive layout that works on mobile.

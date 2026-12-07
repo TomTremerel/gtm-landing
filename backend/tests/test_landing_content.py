@@ -203,3 +203,19 @@ def test_image_candidates_keep_photos_only_and_resolve_urls() -> None:
         "https://cdn.co/og.jpg",
     ]
     assert [s["slot"] for s in image_slots(["https://a/1.jpg", "https://a/2.jpg"], "https://a")] == ["image_1_url", "image_2_url"]
+
+
+def test_design_tokens_rank_fonts_colors_and_radii() -> None:
+    from landing_content import parse_design_tokens
+
+    css = (
+        "a{font-family:Inter,sans-serif;color:#F7F2E9;border-radius:16px}"
+        "b{font-family:'Display Condensed',serif;color:#f7f2e9;border-radius:16px}"
+        "c{font-family:Inter;color:#2c5e5a;border-radius:8px 8px 0 0}"
+        "d{font-family:Arial;border-radius:.5rem}"
+    )
+    out = parse_design_tokens(css)
+    assert "Fonts, most used first: Inter, Display Condensed" in out
+    assert "Colors, most used first: #f7f2e9, #2c5e5a" in out
+    assert "Corner radii: 16px, .5rem" in out
+    assert parse_design_tokens("p{margin:0}") == ""
