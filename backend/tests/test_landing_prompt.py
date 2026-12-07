@@ -95,3 +95,10 @@ def test_design_tokens_are_added_to_the_prompt_only_when_given() -> None:
     assert "Measured from the company's own stylesheets" in with_tokens and "Fonts, most used first: Inter" in with_tokens
     assert "Measured from" not in build_landing_prompt_messages([], "en")[1]["content"][-1]["text"]
     assert "Fidelity (most important)" in with_tokens
+
+
+def test_page_outline_replaces_the_screenshot_when_no_image() -> None:
+    text = build_landing_prompt_messages([], "en", page_outline="h1 100x50 y0 {font Inter}")[1]["content"][-1]["text"]
+    assert "No screenshot is provided." in text and "h1 100x50 y0 {font Inter}" in text
+    with_image = build_landing_prompt_messages(["data:image/jpeg;base64,AA"], "en", page_outline="x")[1]["content"][-1]["text"]
+    assert "No screenshot is provided." not in with_image

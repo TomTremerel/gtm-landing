@@ -5,6 +5,74 @@ Convert screenshots, mockups, Figma designs, and screen recordings into clean, f
 https://github.com/user-attachments/assets/ec08a5e6-9606-41c5-b03a-1bf47dfeba75
 
 
+## This fork: personalized proposal pages
+
+This fork reuses the screenshot-to-code engine to generate a **proposal landing page per target company**. Input: a company domain. Output: a link `https://<site>/<uid>` to a page that copies the company's visual style and holds researched content (estimated ICP and buyer persona with the reasoning, public customers, competitors, lookalike prospects) plus a ready-to-send `mailto:` reply button.
+
+### Workflow
+
+```mermaid
+flowchart LR
+    D[Company domain] --> SHOT["Style reference<br/>A: ScreenshotOne capture + CSS tokens<br/>B: Playwright rendered outline"]
+    D --> PAGES["Fetch employer pages<br/>homepage, customers, logo, photos"]
+    SHOT --> CODE["Sonnet via OpenRouter<br/>HTML + Tailwind template with placeholders"]
+    PAGES --> CODE
+    CODE --> VAL{"validate_landing_html<br/>every slot, no unsafe attr"}
+    VAL --> TPL[("Supabase<br/>lp_templates")]
+    D --> RES["Researcher<br/>web search, sources and quotes per value"]
+    RES --> BC["build_content<br/>confidence rules, length limits,<br/>lookalike filters"]
+    PAGES --> BC
+    BC --> CNT[("Supabase<br/>lp_content")]
+    TPL --> NET["Netlify function /uid<br/>merge template + content, escape, hide empty blocks"]
+    CNT --> NET
+    NET --> OUT(["Page at /uid, noindex"])
+```
+
+The template is generated once per company; the content lives apart from it, so content can be edited or regenerated without touching the code, and the page is assembled at request time.
+
+### What was added to the original repo
+
+| Path | Role |
+| --- | --- |
+| `backend/prompts/landing.py` | Slot list (`STATIC_SLOTS`, `RESEARCH_SLOTS`), length limits, the landing prompt (style copy only, placeholders, French option, fidelity and typography rules, image rules), `validate_landing_html` |
+| `backend/landing_content.py` | Turns the researcher's JSON into final content: confidence downgrade, over-length values dropped, lookalike filtering (already a customer or competitor, older than 12 months, found on the employer's pages). Also fetches employer pages, logo, photos, design tokens from the site's CSS, and builds the `mailto:` link |
+| `backend/landing_snapshot.py` | Playwright: outline of the rendered page with computed styles (style reference without a screenshot) |
+| `backend/landing_store.py` | Supabase REST client (jobs, template versions, content upserts) |
+| `site/` and `netlify.toml` | Netlify function that serves `/<uid>`: reads Supabase, renders, returns `noindex` pages |
+| `backend/tests/test_landing_*.py`, `site/netlify/functions/lib/render.test.mjs` | Tests for the above |
+
+Nothing in the original files was changed except the tests that count slots. Supabase tables: `lp_jobs`, `lp_templates`, `lp_content`, read and written with the service key only.
+
+### Design choices
+
+- **Placeholders only for content.** The template contains `{{slot}}` placeholders (text, `href`, and three allowed `<img src>`); the renderer HTML-escapes every value and only lets `https:` and `mailto:` targets through.
+- **Rules enforced in code, not trusted to the model.** The researcher is an LLM and breaks its own rules, so `build_content` enforces lengths, confidence levels and lookalike exclusions.
+- **Two style references**, compared on the same site: **A** sends 4 page slices plus fonts, colors and radii measured from the CSS; **B** sends no image, only the Playwright outline of the rendered DOM.
+- **Each value keeps its sources**: `kind` (fact, hypothesis, unknown), confidence, source URLs and an evidence quote, stored per slot.
+
+### Status
+
+Done: template generation and validation, content processing, Supabase storage, Netlify rendering, French language option, logo and photos from the company's site, tests.
+
+Not done yet, so the pipeline is run step by step with scripts and not through an API:
+
+- The `/api/landing` route that chains capture, template, research and storage, and the authentication it needs. Deploying the backend as it is would expose the OpenRouter key through the original generation routes.
+- The researcher inside the backend. It was run as a Claude subagent (Haiku) and as a Gemini 3.8 Flash call with OpenRouter web search. `researcher_prompt.md` is not in this repository.
+- Verification of the sources the researcher cites (in a test, most cited article URLs of one run did not load).
+- The admin front, the Supabase schema as a SQL file, and responsive checks of generated pages.
+
+### Configuration
+
+`backend/.env`: `OPENAI_API_KEY` and `OPENAI_BASE_URL=https://openrouter.ai/api/v1` (code generation and research go through OpenRouter), `SCREENSHOTONE_ACCESS_KEY`, `SUPABASE_URL`, `SUPABASE_SECRET_KEY`. On Netlify: `SUPABASE_URL` and `SUPABASE_SECRET_KEY`, branch `feat/proposal-pages`. Never commit `.env`.
+
+Tests: `cd backend && poetry run pytest tests/test_landing_*.py` and `cd site && npm test`.
+
+### Cost observed
+
+Measured on one site: about $0.11 to $0.12 for the code generation call (Sonnet 5.5 on OpenRouter) and about $0.30 for one research call (Gemini 3.8 Flash, 19 web searches at $0.014 each).
+
+---
+
 Supported stacks:
 
 - HTML + Tailwind

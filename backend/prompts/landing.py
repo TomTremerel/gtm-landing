@@ -165,6 +165,7 @@ def build_landing_prompt_messages(
     image_data_urls: list[str],
     language: str = "en",
     design_tokens: str = "",
+    page_outline: str = "",
 ) -> list[ChatCompletionMessageParam]:
     slot_list = "\n".join(f"  - {placeholder(slot)}" for slot in ALL_SLOTS_ORDERED)
     fixed_texts = "\n".join(f"  - {text}" for text in FIXED_TEXTS)
@@ -244,6 +245,14 @@ The result must look like the same brand made this page, not like a generic temp
 Check that every slot above appears at least once, that no other placeholder exists, and that no visible text is outside placeholders and fixed texts.
 """
 
+    if page_outline:
+        user_prompt += f"""
+## Reference: rendered page outline
+
+{"No screenshot is provided. " if not image_data_urls else ""}The company's page was rendered in a browser at 1440px. Each line below is one visible element: tag, width x height, top position y, its own text, and the computed styles that really apply (font family, size/line-height, weight, letter-spacing, color, background, radius, padding, flex/grid). Where this brief says "screenshot", read "this outline". Reproduce its fonts (closest Google Font if not available), sizes, weights, tracking, colors, radii, spacing, alignment and the vertical order and layout of its sections.
+
+{page_outline}
+"""
     if language == "fr":
         table = "\n".join(f"  - {en!r} -> {fr!r}" for en, fr in FIXED_TEXTS_FR.items())
         user_prompt += f"""
