@@ -131,18 +131,18 @@ async def capture(
     if which not in ("original", "generated"):
         raise HTTPException(404, "unknown capture")
     if which == "generated" and job["status"] != "ready":
-        raise HTTPException(409, "La page n'est pas encore prête.")
+        raise HTTPException(409, "The page is not ready yet.")
     path = f"original/{job['domain']}.jpg" if which == "original" else f"generated/{job_id}.jpg"
     cached = None if refresh else await pipeline.store.get_capture(path)
     if cached is None:
         if not pipeline.settings.screenshot_key:
-            raise HTTPException(503, "Capture indisponible : SCREENSHOTONE_ACCESS_KEY n'est pas configurée.")
+            raise HTTPException(503, "Screenshots are unavailable: SCREENSHOTONE_ACCESS_KEY is not configured.")
         # The ?v= makes Netlify serve the page fresh instead of its one-minute cached copy.
         target = f"https://{job['domain']}" if which == "original" else f"{pipeline.page_url(job_id)}?v={int(time.time())}"
         try:
             image = await capture_url_bytes(target, pipeline.settings.screenshot_key, quality="70")
         except CaptureError:
-            raise HTTPException(502, "La capture a échoué (le site bloque peut-être les captures automatiques).") from None
+            raise HTTPException(502, "The screenshot failed (the site may block automatic screenshots).") from None
         await pipeline.store.put_capture(path, image)
         cached = (image, None)
     image, taken_at = cached

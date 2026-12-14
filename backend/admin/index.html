@@ -1,11 +1,11 @@
 <!doctype html>
-<html lang="fr">
+<html lang="en">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="robots" content="noindex,nofollow">
   <meta name="color-scheme" content="light dark">
-  <title>Pages de proposition · admin</title>
+  <title>Proposal pages · admin</title>
   <link rel="stylesheet" href="admin.css">
 </head>
 <body>
@@ -13,48 +13,48 @@
   <main id="login" class="login" hidden>
     <form id="login-form" class="login-card">
       <div class="brand-mark" aria-hidden="true"></div>
-      <h1>Pages de proposition</h1>
-      <p class="muted">Espace d'administration. Entre la clé admin pour continuer.</p>
-      <label class="field-label" for="login-key">Clé admin</label>
+      <h1>Proposal pages</h1>
+      <p class="muted">Admin area. Enter the admin key to continue.</p>
+      <label class="field-label" for="login-key">Admin key</label>
       <input id="login-key" class="input" type="password" autocomplete="current-password" required>
       <p id="login-error" class="form-error" role="alert"></p>
-      <button class="btn btn-primary btn-block" type="submit">Entrer</button>
+      <button class="btn btn-primary btn-block" type="submit">Sign in</button>
     </form>
   </main>
 
   <div id="shell" class="shell" hidden>
     <aside class="sidebar" aria-label="Pages">
       <div class="sidebar-top">
-        <div class="brand"><span class="brand-mark" aria-hidden="true"></span><span class="brand-name">Pages de proposition</span></div>
-        <button id="new-page" class="btn btn-primary btn-block" type="button">Nouvelle page</button>
+        <div class="brand"><span class="brand-mark" aria-hidden="true"></span><span class="brand-name">Proposal pages</span></div>
+        <button id="new-page" class="btn btn-primary btn-block" type="button">New page</button>
         <div class="search">
-          <input id="search" class="input" type="search" placeholder="Rechercher un domaine" aria-label="Rechercher un domaine" autocomplete="off" spellcheck="false">
+          <input id="search" class="input" type="search" placeholder="Search a domain" aria-label="Search a domain" autocomplete="off" spellcheck="false">
           <kbd class="kbd" aria-hidden="true">/</kbd>
         </div>
       </div>
-      <nav id="list" class="list" aria-label="Liste des pages"></nav>
+      <nav id="list" class="list" aria-label="Page list"></nav>
       <div class="sidebar-foot">
         <span id="list-count" class="muted small"></span>
-        <button id="logout" class="btn btn-quiet btn-small" type="button">Se déconnecter</button>
+        <button id="logout" class="btn btn-quiet btn-small" type="button">Sign out</button>
       </div>
     </aside>
 
-    <section id="workspace" class="workspace" aria-label="Page sélectionnée"></section>
+    <section id="workspace" class="workspace" aria-label="Selected page"></section>
   </div>
 
   <dialog id="create-dialog" class="dialog" aria-labelledby="create-title">
     <form id="create-form" method="dialog" novalidate>
       <header class="dialog-head">
-        <h2 id="create-title">Nouvelle page</h2>
-        <button id="create-close" class="icon-btn" type="button" aria-label="Fermer">&times;</button>
+        <h2 id="create-title">New page</h2>
+        <button id="create-close" class="icon-btn" type="button" aria-label="Close">&times;</button>
       </header>
       <p id="create-note" class="muted small" hidden></p>
 
-      <label class="field-label" for="create-domain">Domaine de l'entreprise</label>
+      <label class="field-label" for="create-domain">Company domain</label>
       <input id="create-domain" class="input" placeholder="acme.com" autocomplete="off" autocapitalize="off" spellcheck="false" autofocus>
 
       <fieldset class="group">
-        <legend class="field-label">Langue de la page</legend>
+        <legend class="field-label">Page language</legend>
         <div class="segmented" role="radiogroup">
           <label><input type="radio" name="language" value="fr" checked><span>Français</span></label>
           <label><input type="radio" name="language" value="en"><span>English</span></label>
@@ -62,35 +62,35 @@
       </fieldset>
 
       <fieldset class="group">
-        <legend class="field-label">Style de départ</legend>
+        <legend class="field-label">Starting style</legend>
         <div class="choice-cards">
           <label class="choice" data-style="screenshot">
             <input type="radio" name="style" value="screenshot" checked>
-            <span class="choice-title">Capture</span>
-            <span class="choice-text">La plus fidèle visuellement. Utilise un crédit ScreenshotOne.</span>
+            <span class="choice-title">Screenshot</span>
+            <span class="choice-text">Closest to the original look. Uses one ScreenshotOne credit.</span>
           </label>
           <label class="choice" data-style="outline">
             <input type="radio" name="style" value="outline">
-            <span class="choice-title">Rendu navigateur</span>
-            <span class="choice-text">Sans capture : marche mieux si le site bloque les captures.</span>
+            <span class="choice-title">Browser render</span>
+            <span class="choice-text">No screenshot: works better if the site blocks screenshots.</span>
           </label>
         </div>
       </fieldset>
 
-      <label class="field-label" for="create-posting">Offre d'emploi <span class="muted">(optionnel)</span></label>
+      <label class="field-label" for="create-posting">Job posting <span class="muted">(optional)</span></label>
       <input id="create-posting" class="input" type="url" placeholder="https://…" autocomplete="off">
 
       <details class="advanced">
-        <summary>Avancé</summary>
-        <label class="field-label" for="create-file">Capture d'écran manuelle</label>
+        <summary>Advanced</summary>
+        <label class="field-label" for="create-file">Manual screenshot</label>
         <input id="create-file" class="input" type="file" accept="image/png,image/jpeg,image/webp">
-        <p class="muted small">Pour les sites qui bloquent les captures automatiques. PNG, JPEG ou WebP, 8 Mo au maximum.</p>
+        <p class="muted small">For sites that block automatic screenshots. PNG, JPEG or WebP, 8 MB max.</p>
       </details>
 
       <p id="create-error" class="form-error" role="alert"></p>
       <footer class="dialog-foot">
-        <button id="create-cancel" class="btn" type="button">Annuler</button>
-        <button id="create-submit" class="btn btn-primary" type="submit">Générer la page</button>
+        <button id="create-cancel" class="btn" type="button">Cancel</button>
+        <button id="create-submit" class="btn btn-primary" type="submit">Generate page</button>
       </footer>
     </form>
   </dialog>

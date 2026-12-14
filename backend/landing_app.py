@@ -50,7 +50,7 @@ def create_app(pipeline: Pipeline | None = None) -> FastAPI:
     @app.exception_handler(StoreError)
     async def database_error(request: Request, error: StoreError) -> JSONResponse:
         logging.getLogger("landing").error("database error: %.300s", error)
-        return JSONResponse({"detail": "La base de données ne répond pas, réessaie dans un moment."}, status_code=502)
+        return JSONResponse({"detail": "The database is not responding, try again in a moment."}, status_code=502)
 
     @app.get("/health")
     async def health() -> dict[str, bool]:

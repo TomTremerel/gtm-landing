@@ -261,7 +261,7 @@ input[type="file"].input { padding: 7px 8px; }
 .sources-body { margin-top: 6px; padding: 8px 10px; border-left: 2px solid var(--line-strong); display: grid; gap: 6px; }
 .sources-body ul { margin: 0; padding-left: 16px; display: grid; gap: 2px; overflow-wrap: anywhere; }
 .sources-body q { font-style: italic; quotes: none; display: block; }
-.sources-body q::before { content: "\00ab\00a0"; } .sources-body q::after { content: "\00a0\00bb"; }
+.sources-body q::before { content: "\201c"; } .sources-body q::after { content: "\201d"; }
 .badges { display: flex; gap: 6px; flex-wrap: wrap; }
 
 .cards { display: grid; gap: 12px; }

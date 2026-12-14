@@ -143,7 +143,7 @@ def test_a_database_failure_answers_502_with_a_readable_message(monkeypatch: pyt
 
     monkeypatch.setattr(client.store, "list_jobs", down)  # type: ignore[attr-defined]
     response = client.get("/api/landing", headers=KEY)
-    assert response.status_code == 502 and "cloudflare" not in response.text and "base de données" in response.json()["detail"]
+    assert response.status_code == 502 and "cloudflare" not in response.text and "database is not responding" in response.json()["detail"]
 
 
 def _seed_job(client: TestClient) -> None:
@@ -210,7 +210,7 @@ def test_a_failed_capture_is_a_502_and_stores_nothing(monkeypatch: pytest.Monkey
     _seed_job(client)
     _capture_stub(monkeypatch, fail_first=True)
     blocked = client.get(f"/api/landing/{JOB_ID}/capture/original", headers=KEY)
-    assert blocked.status_code == 502 and "bloque" in blocked.json()["detail"] and not client.store.captures  # type: ignore[attr-defined]
+    assert blocked.status_code == 502 and "may block" in blocked.json()["detail"] and not client.store.captures  # type: ignore[attr-defined]
     assert client.get(f"/api/landing/{JOB_ID}/capture/original", headers=KEY).status_code == 200  # a later try works
 
 
@@ -239,8 +239,8 @@ def test_the_agent_note_is_returned_apart_from_the_editable_content(client: Test
     async def seed() -> None:
         await store.create_job(domain="a.fr")
         await store.set_content_value(JOB_ID, "company_name", "Acme")
-        await store.set_agent_note(JOB_ID, "Je n'ai pas trouvé d'image.")
+        await store.set_agent_note(JOB_ID, "I could not find an image.")
 
     asyncio.run(seed())
     body = client.get(f"/api/landing/{JOB_ID}", headers=KEY).json()
-    assert body["agent_note"] == "Je n'ai pas trouvé d'image." and [r["slot"] for r in body["content"]] == ["company_name"]
+    assert body["agent_note"] == "I could not find an image." and [r["slot"] for r in body["content"]] == ["company_name"]

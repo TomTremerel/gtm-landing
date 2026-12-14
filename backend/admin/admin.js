@@ -7,14 +7,14 @@
 const KEY_STORAGE = "landing-admin-key";
 const IN_PROGRESS = ["pending", "capturing", "coding", "researching"];
 const STATUS_LABELS = {
-  pending: "En attente", capturing: "Capture", coding: "Template", researching: "Recherche", ready: "Prête", failed: "Échec",
+  pending: "Pending", capturing: "Capturing", coding: "Template", researching: "Research", ready: "Ready", failed: "Failed",
 };
-const STEPS = [["capturing", "Capture"], ["coding", "Template"], ["researching", "Recherche"], ["ready", "Prête"]];
+const STEPS = [["capturing", "Capture"], ["coding", "Template"], ["researching", "Research"], ["ready", "Ready"]];
 const MAX_SCREENSHOT_BYTES = 8 * 1024 * 1024;
 const SAVE_DELAY_MS = 800;
 const POLL_MS = 5000;
 const POLL_FAST_MS = 2000; // while a page is being generated or retouched
-const SUGGESTIONS = ["Boutons plus arrondis", "Titres plus gros", "Fond plus sombre", "Plus d'espace entre les sections"];
+const SUGGESTIONS = ["Rounder buttons", "Bigger headings", "Darker background", "More space between sections"];
 
 const $ = (id) => document.getElementById(id);
 const state = {
@@ -55,35 +55,36 @@ async function api(method, path, body) {
     body: body ? JSON.stringify(body) : undefined,
   });
   if (response.status === 401 || response.status === 503) {
-    logout(response.status === 503 ? "L'API n'est pas configurée (LANDING_ADMIN_KEY manquante)." : "Clé refusée.");
+    logout(response.status === 503 ? "The API is not configured (LANDING_ADMIN_KEY missing)." : "Key rejected.");
     throw new Error("auth");
   }
   const data = await response.json().catch(() => ({}));
   if (!response.ok) {
     const detail = Array.isArray(data.detail) ? data.detail.map((d) => d.msg).join(", ") : data.detail;
-    throw new Error(friendlyError(typeof detail === "string" && detail ? detail : `Erreur ${response.status}`));
+    throw new Error(friendlyError(typeof detail === "string" && detail ? detail : `Error ${response.status}`));
   }
   return data;
 }
 
-// The API answers in English; the few messages an admin can actually hit are shown in French.
+// The API answers in plain English; the few messages an admin can actually hit are reworded here.
 function friendlyError(message) {
   const tooLong = /longer than (\d+) characters/.exec(message);
-  if (tooLong) return `Trop long : ${tooLong[1]} caractères maximum.`;
+  if (tooLong) return `Too long: ${tooLong[1]} characters max.`;
   return message;
 }
 
 function ago(iso) {
   if (!iso) return "";
   const seconds = Math.max(0, (Date.now() - new Date(iso).getTime()) / 1000);
-  if (seconds < 45) return "à l'instant";
+  if (seconds < 45) return "just now";
   const minutes = Math.round(seconds / 60);
-  if (minutes < 60) return `il y a ${minutes} min`;
+  if (minutes < 60) return `${minutes} min ago`;
   const hours = Math.round(minutes / 60);
-  if (hours < 24) return `il y a ${hours} h`;
+  if (hours < 24) return `${hours} h ago`;
   const days = Math.round(hours / 24);
-  if (days < 30) return `il y a ${days} j`;
-  return new Date(iso).toLocaleDateString("fr-FR", { day: "numeric", month: "short", year: "numeric" });
+  if (days === 1) return "yesterday";
+  if (days < 30) return `${days} d ago`;
+  return new Date(iso).toLocaleDateString("en", { day: "numeric", month: "short", year: "numeric" });
 }
 
 const statusKind = (status) => (status === "ready" ? "s-ready" : status === "failed" ? "s-failed" : IN_PROGRESS.includes(status) && status !== "pending" ? "s-run" : "s-idle");
@@ -110,27 +111,27 @@ function autosize(area) {
 // ---------- slot catalog: friendly groups and labels from the raw slot names ----------
 
 const LABELS = {
-  company_name: "Nom de l'entreprise", company_one_liner: "Accroche en une phrase",
-  icp_summary: "Résumé de la cible", icp_industries: "Secteurs", icp_company_size: "Taille d'entreprise",
-  icp_triggers: "Déclencheurs d'achat", icp_logic: "Raisonnement",
-  persona_title: "Poste", persona_summary: "Résumé du persona", persona_pains: "Problèmes rencontrés", persona_logic: "Raisonnement",
-  known_customers: "Clients connus",
+  company_name: "Company name", company_one_liner: "One-line pitch",
+  icp_summary: "Target summary", icp_industries: "Industries", icp_company_size: "Company size",
+  icp_triggers: "Buying triggers", icp_logic: "Reasoning",
+  persona_title: "Job title", persona_summary: "Persona summary", persona_pains: "Pain points", persona_logic: "Reasoning",
+  known_customers: "Known customers",
   logo_url: "Logo", image_1_url: "Image 1", image_2_url: "Image 2",
-  repo_label: "Texte du lien projet", repo_url: "URL du lien projet",
+  repo_label: "Project link text", repo_url: "Project link URL",
 };
 const PART_LABELS = {
-  name: "Nom", domain: "Domaine", diff: "Différence", why: "Pourquoi",
-  contact_name: "Nom", contact_title: "Poste", contact_photo: "Photo (URL)", contact_linkedin: "LinkedIn (URL)",
+  name: "Name", domain: "Domain", diff: "Difference", why: "Why",
+  contact_name: "Name", contact_title: "Job title", contact_photo: "Photo (URL)", contact_linkedin: "LinkedIn (URL)",
 };
 const GROUPS = [
-  { id: "company", title: "Entreprise", test: (s) => /^company_/.test(s), open: true },
-  { id: "icp", title: "Cible / ICP", test: (s) => /^icp_/.test(s), open: true },
+  { id: "company", title: "Company", test: (s) => /^company_/.test(s), open: true },
+  { id: "icp", title: "Target / ICP", test: (s) => /^icp_/.test(s), open: true },
   { id: "persona", title: "Persona", test: (s) => /^persona_/.test(s) },
-  { id: "customers", title: "Clients", test: (s) => s === "known_customers" },
-  { id: "competitors", title: "Concurrents", cards: "competitor", cardLabel: "Concurrent", test: (s) => /^competitor_\d+_/.test(s) },
+  { id: "customers", title: "Customers", test: (s) => s === "known_customers" },
+  { id: "competitors", title: "Competitors", cards: "competitor", cardLabel: "Competitor", test: (s) => /^competitor_\d+_/.test(s) },
   { id: "lookalikes", title: "Lookalikes", cards: "lookalike", cardLabel: "Lookalike", test: (s) => /^lookalike_\d+_/.test(s) },
-  { id: "images", title: "Images et logo", test: (s) => /^(logo|image_\d+)_url$/.test(s) },
-  { id: "other", title: "Autres", test: () => true },
+  { id: "images", title: "Images and logo", test: (s) => /^(logo|image_\d+)_url$/.test(s) },
+  { id: "other", title: "Other", test: () => true },
 ];
 const humanize = (slot) => slot.replace(/_url$/, "").replace(/_/g, " ").replace(/^./, (c) => c.toUpperCase());
 const isUrlSlot = (slot) => /(_url|_photo|_linkedin)$/.test(slot);
@@ -224,8 +225,8 @@ function renderList() {
     nodes.push(state.loading
       ? h("div", { class: "skel-wrap" }, [0, 1, 2, 3].map(() => h("div", { class: "skel-row skeleton" })))
       : h("div", { class: "list-empty" },
-        h("strong", {}, state.jobs.length ? "Aucun résultat" : "Aucune page pour l'instant"),
-        h("span", {}, state.jobs.length ? "Aucun domaine ne correspond à cette recherche." : "Clique sur « Nouvelle page » pour générer la première.")));
+        h("strong", {}, state.jobs.length ? "No results" : "No pages yet"),
+        h("span", {}, state.jobs.length ? "No domain matches this search." : "Click “New page” to generate the first one.")));
   }
   const same = nodes.length === list.children.length && nodes.every((node, i) => list.children[i] === node);
   if (!same) list.replaceChildren(...nodes);
@@ -263,9 +264,9 @@ function openCreate(domain = "") {
   $("create-error").textContent = "";
   $("create-domain").value = domain;
   $("create-note").hidden = !domain;
-  $("create-note").textContent = domain ? `Une nouvelle page sera générée pour ${domain}. L'ancienne est conservée.` : "";
+  $("create-note").textContent = domain ? `A new page will be generated for ${domain}. The old one is kept.` : "";
   $("create-submit").disabled = false;
-  $("create-submit").textContent = "Générer la page";
+  $("create-submit").textContent = "Generate page";
   dialog.showModal();
   $("create-domain").focus();
 }
@@ -273,15 +274,15 @@ function openCreate(domain = "") {
 function pickedFile() {
   const file = $("create-file").files?.[0];
   if (!file) return null;
-  if (!["image/jpeg", "image/png", "image/webp"].includes(file.type)) throw new Error("La capture doit être au format JPEG, PNG ou WebP.");
-  if (file.size > MAX_SCREENSHOT_BYTES) throw new Error("La capture dépasse 8 Mo.");
+  if (!["image/jpeg", "image/png", "image/webp"].includes(file.type)) throw new Error("The screenshot must be a JPEG, PNG or WebP image.");
+  if (file.size > MAX_SCREENSHOT_BYTES) throw new Error("The screenshot is larger than 8 MB.");
   return file;
 }
 
 const toDataUrl = (file) => new Promise((resolve, reject) => {
   const reader = new FileReader();
   reader.onload = () => resolve(reader.result);
-  reader.onerror = () => reject(new Error("Lecture de la capture impossible."));
+  reader.onerror = () => reject(new Error("Could not read the screenshot."));
   reader.readAsDataURL(file);
 });
 
@@ -291,9 +292,9 @@ $("create-form").addEventListener("submit", async (event) => {
   const submit = $("create-submit");
   error.textContent = "";
   const domain = $("create-domain").value.trim();
-  if (!domain) { error.textContent = "Indique le domaine de l'entreprise."; $("create-domain").focus(); return; }
+  if (!domain) { error.textContent = "Enter the company domain."; $("create-domain").focus(); return; }
   submit.disabled = true;
-  submit.textContent = "Création…";
+  submit.textContent = "Creating…";
   try {
     const file = pickedFile();
     const body = {
@@ -308,11 +309,11 @@ $("create-form").addEventListener("submit", async (event) => {
     dialog.close();
     await refreshList();
     select(created.id);
-    toast(`Génération lancée pour ${domain}`);
+    toast(`Generation started for ${domain}`);
   } catch (failure) {
     if (failure.message !== "auth") error.textContent = failure.message;
     submit.disabled = false;
-    submit.textContent = "Générer la page";
+    submit.textContent = "Generate page";
   }
 });
 $("new-page").addEventListener("click", () => openCreate());
@@ -342,10 +343,10 @@ async function loadCapture(jobId, side, refresh = false) {
   paintCapture(jobId, side);
   try {
     const response = await fetch(`/api/landing/${jobId}/capture/${side}${refresh ? "?refresh=true" : ""}`, { headers: { "X-Admin-Key": getKey() ?? "" } });
-    if (response.status === 401) { logout("Clé refusée."); return; }
+    if (response.status === 401) { logout("Key rejected."); return; }
     if (!response.ok) {
       const data = await response.json().catch(() => ({}));
-      throw new Error(typeof data.detail === "string" && data.detail ? data.detail : `Erreur ${response.status}`);
+      throw new Error(typeof data.detail === "string" && data.detail ? data.detail : `Error ${response.status}`);
     }
     const url = URL.createObjectURL(await response.blob());
     if (entry.url) URL.revokeObjectURL(entry.url);
@@ -353,7 +354,7 @@ async function loadCapture(jobId, side, refresh = false) {
     entry.takenAt = response.headers.get("X-Captured-At") || (refresh ? new Date().toISOString() : null);
     if (side === "generated") state.stale.delete(jobId);
   } catch (error) {
-    entry.error = error.message || "Capture impossible.";
+    entry.error = error.message || "Screenshot failed.";
   }
   entry.busy = false;
   paintCapture(jobId, side);
@@ -375,7 +376,7 @@ function paintCapture(jobId, side) {
   const waiting = side === "generated" && job?.status !== "ready";
   const stale = side === "generated" && state.stale.has(jobId);
   pane.loading.hidden = !(entry?.busy && !entry.url) && !waiting;
-  pane.loadingText.textContent = waiting ? "La capture sera disponible quand la page sera prête." : "Capture en cours… (10 à 40 secondes la première fois)";
+  pane.loadingText.textContent = waiting ? "The screenshot will be available once the page is ready." : "Capturing… (10 to 40 seconds the first time)";
   pane.spinner.hidden = waiting;
   pane.failure.hidden = !(entry?.error && !entry.busy && !waiting);
   pane.failureText.textContent = entry?.error ?? "";
@@ -384,20 +385,20 @@ function paintCapture(jobId, side) {
   pane.stale.hidden = !stale || !entry?.url;
   pane.refresh.hidden = waiting || (!entry?.url && !entry?.error);
   pane.refresh.disabled = !!entry?.busy;
-  pane.refresh.textContent = entry?.busy ? "Capture en cours…" : stale ? "Actualiser la capture (1 crédit)" : entry?.url ? "Actualiser (1 crédit)" : "Réessayer";
+  pane.refresh.textContent = entry?.busy ? "Capturing…" : stale ? "Refresh screenshot (1 credit)" : entry?.url ? "Refresh (1 credit)" : "Retry";
   pane.refresh.classList.toggle("btn-primary", stale && !entry?.busy);
-  pane.time.textContent = entry?.url ? (entry.takenAt ? `capturée ${ago(entry.takenAt)}` : "capture enregistrée") : "";
+  pane.time.textContent = entry?.url ? (entry.takenAt ? `captured ${ago(entry.takenAt)}` : "saved screenshot") : "";
 }
 
 function makePane(side, label) {
   const pane = {
-    stale: h("span", { class: "badge is-stale", hidden: true }, "obsolète"),
+    stale: h("span", { class: "badge is-stale", hidden: true }, "outdated"),
     time: h("span", { class: "muted small" }),
     refresh: h("button", { type: "button", class: "btn btn-small", onclick: () => loadCapture(state.ws.jobId, side, true) }),
     spinner: h("span", { class: "spinner", "aria-hidden": "true" }),
     loadingText: h("span"),
     failureText: h("p", { class: "form-error" }),
-    img: h("img", { class: "shot", alt: `Capture ${side === "original" ? "du site d'origine" : "de la page générée"}`, hidden: true }),
+    img: h("img", { class: "shot", alt: `Screenshot of the ${side === "original" ? "original site" : "generated page"}`, hidden: true }),
   };
   pane.loading = h("div", { class: "pane-state skeleton", "aria-live": "polite" }, pane.spinner, pane.loadingText);
   pane.failure = h("div", { class: "pane-state", hidden: true }, pane.failureText);
@@ -423,11 +424,11 @@ function showList() {
 function renderEmptyWorkspace() {
   $("workspace").replaceChildren(h("div", { class: "ws-empty" },
     h("div", { class: "illus", "aria-hidden": "true" }, h("i"), h("i")),
-    h("h2", {}, state.jobs.length ? "Choisis une page" : "Génère ta première page"),
+    h("h2", {}, state.jobs.length ? "Pick a page" : "Generate your first page"),
     h("p", { class: "muted" }, state.jobs.length
-      ? "Sélectionne une entreprise dans la liste pour comparer son site avec la page générée, éditer le contenu ou retoucher le style."
-      : "Entre le domaine d'une entreprise : les agents capturent son site, recherchent son contexte et préparent une page de proposition."),
-    h("button", { type: "button", class: "btn btn-primary", onclick: () => openCreate() }, "Nouvelle page")));
+      ? "Select a company in the list to compare its site with the generated page, edit the content or retouch the style."
+      : "Enter a company domain: the agents capture its site, research its context and prepare a proposal page."),
+    h("button", { type: "button", class: "btn btn-primary", onclick: () => openCreate() }, "New page")));
 }
 
 function select(jobId) {
@@ -451,10 +452,10 @@ function buildWorkspace(jobId, job) {
   ws.pillText = h("span");
   ws.pill.append(ws.pillDot, ws.pillText);
   ws.meta = h("p", { class: "ws-meta" });
-  ws.copy = h("button", { type: "button", class: "btn", onclick: copyLink }, "Copier le lien");
-  ws.open = h("a", { class: "btn btn-primary", target: "_blank", rel: "noopener noreferrer" }, "Ouvrir la page");
-  ws.openOriginal = h("a", { class: "btn", target: "_blank", rel: "noopener noreferrer" }, "Ouvrir l'original");
-  ws.recreate = h("button", { type: "button", class: "btn", onclick: () => openCreate(ws.job?.domain ?? job?.domain ?? "") }, "Recréer");
+  ws.copy = h("button", { type: "button", class: "btn", onclick: copyLink }, "Copy link");
+  ws.open = h("a", { class: "btn btn-primary", target: "_blank", rel: "noopener noreferrer" }, "Open page");
+  ws.openOriginal = h("a", { class: "btn", target: "_blank", rel: "noopener noreferrer" }, "Open original");
+  ws.recreate = h("button", { type: "button", class: "btn", onclick: () => openCreate(ws.job?.domain ?? job?.domain ?? "") }, "Recreate");
   const head = h("header", { class: "ws-head" },
     h("button", { type: "button", class: "btn btn-quiet btn-small back-btn", onclick: showList }, "‹ Pages"),
     h("div", { class: "ws-id" }, h("div", { class: "ws-title-row" }, ws.title, ws.pill), ws.meta),
@@ -465,20 +466,20 @@ function buildWorkspace(jobId, job) {
     const dot = h("span", { class: "step-dot", "aria-hidden": "true" }, String(i + 1));
     return { status, dot, el: h("li", { class: "step" }, dot, h("span", { class: "step-label" }, label)) };
   });
-  ws.stepList = h("ol", { class: "steps", "aria-label": "Progression" }, ws.steps.map((step) => step.el));
-  ws.retouchNote = h("p", { class: "muted", hidden: true }, h("span", { class: "spinner", "aria-hidden": "true" }), " L'agent retouche la page…");
+  ws.stepList = h("ol", { class: "steps", "aria-label": "Progress" }, ws.steps.map((step) => step.el));
+  ws.retouchNote = h("p", { class: "muted", hidden: true }, h("span", { class: "spinner", "aria-hidden": "true" }), " The agent is retouching the page…");
   ws.errorText = h("p");
   ws.alert = h("div", { class: "alert", role: "alert", hidden: true },
-    h("div", {}, h("strong", {}, "La génération a échoué"), ws.errorText),
-    h("button", { type: "button", class: "btn", onclick: () => openCreate(ws.job?.domain ?? "") }, "Recréer"));
+    h("div", {}, h("strong", {}, "Generation failed"), ws.errorText),
+    h("button", { type: "button", class: "btn", onclick: () => openCreate(ws.job?.domain ?? "") }, "Recreate"));
   ws.banner = h("div", { class: "banner", "aria-live": "polite", hidden: true }, ws.stepList, ws.retouchNote, ws.alert);
 
-  ws.panes = { original: makePane("original", "Site d'origine"), generated: makePane("generated", "Page générée") };
-  const viewRadios = [["split", "Côte à côte"], ["original", "Original"], ["generated", "Généré"]].map(([value, label]) =>
+  ws.panes = { original: makePane("original", "Original site"), generated: makePane("generated", "Generated page") };
+  const viewRadios = [["split", "Side by side"], ["original", "Original"], ["generated", "Generated"]].map(([value, label]) =>
     h("label", {}, h("input", { type: "radio", name: "view", value, checked: state.view === value, onchange: () => { state.view = value; ws.paneGrid.dataset.view = value; } }), h("span", {}, label)));
   ws.paneGrid = h("div", { class: "panes", "data-view": state.view }, ws.panes.original.el, ws.panes.generated.el);
-  const compare = h("section", { class: "compare", "aria-label": "Comparaison" },
-    h("div", { class: "compare-bar" }, h("h2", {}, "Comparaison"), h("div", { class: "segmented", role: "radiogroup", "aria-label": "Affichage" }, viewRadios)),
+  const compare = h("section", { class: "compare", "aria-label": "Comparison" },
+    h("div", { class: "compare-bar" }, h("h2", {}, "Comparison"), h("div", { class: "segmented", role: "radiogroup", "aria-label": "View" }, viewRadios)),
     ws.paneGrid);
 
   buildSide(ws);
@@ -495,17 +496,17 @@ function buildWorkspace(jobId, job) {
 
 async function copyLink() {
   const url = state.ws?.job?.page_url;
-  if (!isHttps(url) && !/^http:\/\/localhost/.test(url ?? "")) { toast("Le lien n'est pas encore disponible.", true); return; }
+  if (!isHttps(url) && !/^http:\/\/localhost/.test(url ?? "")) { toast("The link is not available yet.", true); return; }
   try {
     await navigator.clipboard.writeText(url);
   } catch {
-    toast("Copie impossible : ouvre la page et copie l'adresse depuis le navigateur.", true);
+    toast("Could not copy: open the page and copy the address from the browser.", true);
     return;
   }
   const button = state.ws.copy;
-  button.textContent = "Copié";
-  toast("Lien copié");
-  setTimeout(() => { if (button.isConnected) button.textContent = "Copier le lien"; }, 1600);
+  button.textContent = "Copied";
+  toast("Link copied");
+  setTimeout(() => { if (button.isConnected) button.textContent = "Copy link"; }, 1600);
 }
 
 function updateHeader(job) {
@@ -516,8 +517,8 @@ function updateHeader(job) {
   ws.pillText.textContent = STATUS_LABELS[job.status] ?? job.status;
   const parts = [];
   if (job.template) parts.push(`template v${job.template.version} · ${String(job.template.model ?? "").replace(/^[^/]+\//, "")}`);
-  else if (job.template === null) parts.push("pas encore de template");
-  parts.push(`créée ${ago(job.created_at)}`);
+  else if (job.template === null) parts.push("no template yet");
+  parts.push(`created ${ago(job.created_at)}`);
   ws.meta.textContent = parts.join(" · ");
   const ready = job.status === "ready";
   const pageUrl = job.page_url;
@@ -535,7 +536,7 @@ function updateBanner(job) {
   const running = IN_PROGRESS.includes(job.status) && !retouching;
   ws.banner.hidden = !(failed || retouching || running);
   ws.alert.hidden = !failed;
-  ws.errorText.textContent = job.error || "Une erreur est survenue pendant la génération.";
+  ws.errorText.textContent = job.error || "An error occurred during generation.";
   ws.retouchNote.hidden = !retouching;
   ws.stepList.hidden = !running;
   const current = Math.max(0, ws.steps.findIndex((step) => step.status === job.status));
@@ -550,10 +551,10 @@ function updateBanner(job) {
 // ---------- side panel: tabs ----------
 
 function buildSide(ws) {
-  const tabDefs = [["content", "Contenu"], ["agent", "Agent"]];
+  const tabDefs = [["content", "Content"], ["agent", "Agent"]];
   ws.tabs = {};
   ws.panels = {};
-  const tablist = h("div", { class: "tabs", role: "tablist", "aria-label": "Panneau latéral", onkeydown: (event) => {
+  const tablist = h("div", { class: "tabs", role: "tablist", "aria-label": "Side panel", onkeydown: (event) => {
     const order = tabDefs.map(([id]) => id);
     const at = order.indexOf(state.tab);
     const next = { ArrowRight: order[(at + 1) % order.length], ArrowLeft: order[(at + order.length - 1) % order.length], Home: order[0], End: order[order.length - 1] }[event.key];
@@ -586,7 +587,7 @@ function setTab(id, focus = false) {
 // ---------- content tab: autosaving fields ----------
 
 function buildContentPanel(ws) {
-  ws.filterInput = h("input", { class: "input", type: "search", placeholder: "Filtrer les champs", "aria-label": "Filtrer les champs", autocomplete: "off",
+  ws.filterInput = h("input", { class: "input", type: "search", placeholder: "Filter fields", "aria-label": "Filter fields", autocomplete: "off",
     oninput: () => applyFilter(ws.filterInput.value) });
   ws.contentBody = h("div", { class: "content-body" },
     [0, 1, 2].map(() => h("div", { class: "skel-row skeleton" })));
@@ -672,17 +673,17 @@ function buildCard(ws, section, group, n, items) {
 function buildImageField(ws, section, item) {
   const field = addField(ws, section, item);
   const img = h("img", { alt: "", referrerpolicy: "no-referrer", loading: "lazy", hidden: true });
-  const empty = h("span", {}, "Aucune");
+  const empty = h("span", {}, "None");
   const thumb = h("span", { class: "thumb wide" }, empty, img);
-  img.addEventListener("error", () => { img.hidden = true; empty.hidden = false; empty.textContent = "Illisible"; });
+  img.addEventListener("error", () => { img.hidden = true; empty.hidden = false; empty.textContent = "Unreadable"; });
   field.listeners.push((value) => {
     const ok = isHttps(value);
     img.hidden = !ok;
     empty.hidden = ok;
-    empty.textContent = "Aucune";
+    empty.textContent = "None";
     if (ok && img.getAttribute("src") !== value) img.setAttribute("src", value);
   });
-  field.empty = "Vide : ce bloc est masqué sur la page";
+  field.empty = "Empty: this block is hidden on the page";
   return h("div", { class: "imgfield" }, thumb, field.el);
 }
 
@@ -696,7 +697,7 @@ function addField(ws, section, { slot, limit }) {
   const label = labelOf(slot);
   const field = {
     slot, limit, input, label, section, jobId: ws.jobId,
-    saved: "", timer: null, inflight: false, again: false, savedAt: 0, signature: "", listeners: [], empty: "Vide : ce bloc est masqué sur la page",
+    saved: "", timer: null, inflight: false, again: false, savedAt: 0, signature: "", listeners: [], empty: "Empty: this block is hidden on the page",
     status: h("span", { class: "save-state", "aria-live": "polite" }),
     counter: h("span", { class: "counter", hidden: true }),
     hint: h("span", { class: "empty-hint" }),
@@ -736,9 +737,9 @@ function updateSectionCount(section) {
 function setSaveState(field, kind, text = "") {
   field.status.className = `save-state${kind === "ok" ? " is-ok" : kind === "err" ? " is-err" : ""}`;
   field.status.replaceChildren();
-  if (kind === "saving") field.status.append(h("span", { class: "spinner", "aria-hidden": "true" }), "Enregistrement…");
-  else if (kind === "ok") field.status.append("✓ Enregistré");
-  else if (kind === "err") field.status.append(text, " ", h("button", { type: "button", class: "link-btn", onclick: () => saveNow(field) }, "Réessayer"));
+  if (kind === "saving") field.status.append(h("span", { class: "spinner", "aria-hidden": "true" }), "Saving…");
+  else if (kind === "ok") field.status.append("✓ Saved");
+  else if (kind === "err") field.status.append(text, " ", h("button", { type: "button", class: "link-btn", onclick: () => saveNow(field) }, "Retry"));
 }
 
 function scheduleSave(field) {
@@ -755,7 +756,7 @@ async function saveNow(field) {
   field.timer = null;
   const value = field.input.value.trim();
   if (value === field.saved) { if (field.status.classList.contains("is-err")) setSaveState(field, "idle"); return; }
-  if (value.length > field.limit) { setSaveState(field, "err", `Trop long : ${field.limit} caractères maximum.`); return; }
+  if (value.length > field.limit) { setSaveState(field, "err", `Too long: ${field.limit} characters max.`); return; }
   if (field.inflight) { field.again = true; return; }
   field.inflight = true;
   setSaveState(field, "saving");
@@ -779,18 +780,18 @@ async function saveNow(field) {
   }
 }
 
-const KIND_LABELS = { fact: ["fait", "is-ok"], hypothesis: ["hypothèse", "is-hyp"] };
-const CONFIDENCE_LABELS = { high: ["confiance haute", "is-ok"], medium: ["confiance moyenne", "is-hyp"], low: ["confiance faible", "is-low"] };
+const KIND_LABELS = { fact: ["fact", "is-ok"], hypothesis: ["hypothesis", "is-hyp"] };
+const CONFIDENCE_LABELS = { high: ["high confidence", "is-ok"], medium: ["medium confidence", "is-hyp"], low: ["low confidence", "is-low"] };
 
 function sourcesBlock(row) {
   if (!row?.value) return null;
   const urls = (row.source_urls ?? []).filter(isHttps);
   const badges = row.research_model === "admin"
-    ? [h("span", { class: "badge is-hand" }, "modifié à la main")]
+    ? [h("span", { class: "badge is-hand" }, "edited by hand")]
     : [KIND_LABELS[row.kind], CONFIDENCE_LABELS[row.confidence]].filter(Boolean).map(([text, tone]) => h("span", { class: `badge ${tone}` }, text));
   if (!badges.length && !urls.length && !row.evidence_quote) return null;
   return h("details", { class: "sources" },
-    h("summary", {}, urls.length ? `Sources (${urls.length})` : "Détails"),
+    h("summary", {}, urls.length ? `Sources (${urls.length})` : "Details"),
     h("div", { class: "sources-body" },
       h("div", { class: "badges" }, badges),
       urls.length ? h("ul", {}, urls.slice(0, 5).map((url) => h("li", {}, safeLink(url, url.replace(/^https:\/\/(www\.)?/i, "").slice(0, 70))))) : "",
@@ -848,23 +849,23 @@ function chatOf(jobId) {
 }
 
 function buildAgentPanel(ws) {
-  ws.chatList = h("div", { class: "chat", "aria-live": "polite", "aria-label": "Conversation avec l'agent" });
+  ws.chatList = h("div", { class: "chat", "aria-live": "polite", "aria-label": "Conversation with the agent" });
   ws.chatEmpty = h("div", { class: "chat-empty" },
-    h("strong", {}, "Retouche le style en français"),
-    h("span", {}, "Décris le changement voulu : l'agent produit une nouvelle version du template et te répond ici."));
-  ws.working = h("div", { class: "msg bot working", hidden: true }, h("span", { class: "spinner", "aria-hidden": "true" }), h("span", {}, "L'agent retouche…"));
+    h("strong", {}, "Retouch the style"),
+    h("span", {}, "Describe the change you want: the agent builds a new template version and replies here."));
+  ws.working = h("div", { class: "msg bot working", hidden: true }, h("span", { class: "spinner", "aria-hidden": "true" }), h("span", {}, "The agent is retouching…"));
   ws.chatScroll = h("div", { class: "scroll" }, ws.chatList);
   ws.chatList.append(ws.chatEmpty);
-  ws.instruction = h("textarea", { class: "input", rows: "2", placeholder: "Ex. : des boutons plus arrondis", "aria-label": "Instruction pour l'agent",
+  ws.instruction = h("textarea", { class: "input", rows: "2", placeholder: "E.g. rounder buttons", "aria-label": "Instruction for the agent",
     oninput: () => { ws.instruction.style.height = "auto"; ws.instruction.style.height = `${Math.min(ws.instruction.scrollHeight + 2, 160)}px`; updateComposer(); },
     onkeydown: (event) => { if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) { event.preventDefault(); sendRetouch(); } } });
-  ws.send = h("button", { type: "button", class: "btn btn-primary", onclick: sendRetouch }, "Envoyer");
+  ws.send = h("button", { type: "button", class: "btn btn-primary", onclick: sendRetouch }, "Send");
   const chips = h("div", { class: "chips" }, SUGGESTIONS.map((text) => h("button", { type: "button", class: "chip", onclick: () => {
     ws.instruction.value = text;
     ws.instruction.dispatchEvent(new Event("input"));
     ws.instruction.focus();
   } }, text)));
-  ws.composerHint = h("p", { class: "hint" }, "L'agent ne modifie que le style (le template) : il ne cherche pas d'images et n'utilise que celles déjà renseignées (logo, image 1, image 2). En cas d'échec, la version précédente reste en ligne.");
+  ws.composerHint = h("p", { class: "hint" }, "The agent only changes the style (the template). It does not look for images and only uses those already set (logo, image 1, image 2). If it fails, the previous version stays online.");
   ws.panels.agent = h("div", { class: "tabpanel", role: "tabpanel", id: "panel-agent", "aria-labelledby": "tab-agent" },
     ws.chatScroll,
     h("div", { class: "composer" }, chips, h("div", { class: "composer-row" }, ws.instruction, ws.send), ws.composerHint));
@@ -901,7 +902,7 @@ function updateComposer() {
   const ready = ws.job?.status === "ready" && !chat.awaiting;
   ws.send.disabled = !ready || ws.instruction.value.trim().length < 3;
   ws.instruction.disabled = !!ws.job && ws.job.status !== "ready";
-  ws.instruction.placeholder = ws.instruction.disabled ? "Disponible quand la page est prête" : "Ex. : des boutons plus arrondis";
+  ws.instruction.placeholder = ws.instruction.disabled ? "Available once the page is ready" : "E.g. rounder buttons";
 }
 
 async function sendRetouch() {
@@ -913,7 +914,7 @@ async function sendRetouch() {
   try {
     await api("POST", `/${ws.jobId}/retouch`, { instruction });
   } catch (error) {
-    if (error.message !== "auth") toast(`Retouche impossible : ${error.message}`, true);
+    if (error.message !== "auth") toast(`Retouch failed: ${error.message}`, true);
     updateComposer();
     return;
   }
@@ -936,7 +937,7 @@ function trackAgent(job) {
   const retouchError = typeof job.error === "string" && job.error.startsWith("retouch failed") ? job.error : null;
   if (chat.seenVersion === undefined && !chat.awaiting) {
     // First sight of this page in the session: the stored note is the previous reply, shown as history.
-    if (note) pushMsg(ws.jobId, "bot", note, "Dernière réponse enregistrée");
+    if (note) pushMsg(ws.jobId, "bot", note, "Last saved reply");
     chat.seenNote = note;
     chat.seenVersion = version ?? null;
     chat.seenError = retouchError;
@@ -945,14 +946,14 @@ function trackAgent(job) {
     if (job.status !== "ready") wait.sawRunning = true;
     const answered = job.status === "ready" || job.status === "failed";
     if (answered && retouchError && (wait.sawRunning || retouchError !== wait.baseError)) {
-      pushMsg(ws.jobId, "err", `La retouche a échoué : ${retouchError.replace(/^retouch failed:\s*/, "")}`, "La version précédente reste en ligne.");
+      pushMsg(ws.jobId, "err", `Retouch failed: ${retouchError.replace(/^retouch failed:\s*/, "")}`, "The previous version stays online.");
       chat.awaiting = null;
     } else if (answered && (note !== wait.baseNote || version !== wait.baseVersion)) {
-      pushMsg(ws.jobId, "bot", note ?? "La nouvelle version du template est prête.", version ? `Template v${version}` : "");
+      pushMsg(ws.jobId, "bot", note ?? "The new template version is ready.", version ? `Template v${version}` : "");
       chat.awaiting = null;
       markStale(ws.jobId);
     } else if (job.status === "ready" && !wait.sawRunning && Date.now() - wait.sentAt > 25000) {
-      pushMsg(ws.jobId, "err", "Aucune réponse de l'agent. Réessaie dans un instant.");
+      pushMsg(ws.jobId, "err", "No reply from the agent. Try again in a moment.");
       chat.awaiting = null;
     }
     chat.seenNote = note;

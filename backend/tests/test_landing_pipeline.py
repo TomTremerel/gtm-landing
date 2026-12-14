@@ -71,11 +71,11 @@ async def test_retouch_adds_a_template_version_and_keeps_the_job_ready(monkeypat
     await store.create_job(domain="acme.fr")
     await store.save_template(JOB_ID, html=valid_html(), model="m", validation_errors=[])
     retouched = valid_html().replace("<body>", '<body class="rounded">')
-    pipeline = _pipeline(store, FakeLLM(retouched, comments=["Coins arrondis."]), monkeypatch)
+    pipeline = _pipeline(store, FakeLLM(retouched, comments=["Rounded corners."]), monkeypatch)
     await pipeline.retouch(JOB_ID, "rounder corners")
 
     assert [t["version"] for t in store.templates] == [1, 2] and store.templates[-1]["html"] == retouched
-    assert store.content["agent_note"]["value"] == "Coins arrondis."
+    assert store.content["agent_note"]["value"] == "Rounded corners."
     assert store.jobs[JOB_ID]["status"] == "ready" and store.jobs[JOB_ID]["error"] is None
 
 
@@ -150,12 +150,12 @@ async def test_a_retouch_that_changes_nothing_adds_no_version_and_says_why(monke
     store = FakeStore()
     await store.create_job(domain="acme.fr")
     await store.save_template(JOB_ID, html=valid_html(), model="m", validation_errors=[])
-    pipeline = _pipeline(store, FakeLLM(valid_html(), comments=["Aucune image n'est disponible pour cette page."]), monkeypatch)
-    await pipeline.retouch(JOB_ID, "ajoute des images")
+    pipeline = _pipeline(store, FakeLLM(valid_html(), comments=["No image is available for this page."]), monkeypatch)
+    await pipeline.retouch(JOB_ID, "add images")
 
     assert len(store.templates) == 1 and store.jobs[JOB_ID]["status"] == "ready"
     note = store.content["agent_note"]["value"]
-    assert note.startswith("Aucune modification") and "Aucune image n'est disponible" in note
+    assert note.startswith("No changes were made") and "No image is available" in note
 
 
 async def test_the_agent_is_told_only_the_filled_image_slots_are_available(monkeypatch: pytest.MonkeyPatch) -> None:
