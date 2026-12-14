@@ -57,7 +57,7 @@ Done: template generation with automatic repair, research on the server (Gemini 
 Not done yet:
 
 - Verification of the sources the researcher cites (in one test, most cited article URLs did not load).
-- The admin front, the Supabase schema as a SQL file, and responsive checks of generated pages.
+- The Supabase schema as a SQL file, and responsive checks of generated pages.
 - A job queue: jobs run inside the web process, so a restart interrupts the ones in progress (they are marked failed at the next start).
 
 ### Production API (`backend/landing_app.py`)
@@ -73,6 +73,10 @@ A separate FastAPI app that exposes **only** the routes below, not the original 
 | `POST /api/landing/{id}/retouch` | retouch agent: `instruction` in plain language, produces a new template version, the previous one keeps serving if it fails |
 
 Domains must resolve to public addresses. Statuses: `pending`, `capturing`, `coding`, `researching`, `ready`, `failed`.
+
+### Admin front (`backend/admin/`)
+
+Plain HTML/JS served by the same app at `/admin` (same origin, no build step, no CORS). It asks for the admin key (kept in `sessionStorage`) and offers: create a page (domain, language, style, job posting, optional screenshot for sites that block the capture service), the list with live status, and per page the retouch agent, an editor for every value with its sources, and a preview. Every value from the researcher is inserted as text only, and the page is served with a strict Content-Security-Policy.
 
 ### Deploying the API (Railway)
 

@@ -103,3 +103,44 @@ def test_retouch_only_when_ready(client: TestClient) -> None:
     store.jobs[JOB_ID]["status"] = "ready"
     assert client.post(url, headers=KEY, json={"instruction": "rounder buttons"}).status_code == 202
     assert client.started[-1] == (JOB_ID, "rounder buttons")  # type: ignore[attr-defined]
+
+
+def test_admin_front_is_served_with_a_strict_csp_and_needs_no_key(client: TestClient) -> None:
+    for path in ("/admin/", "/admin/admin.js", "/admin/admin.css"):
+        response = client.get(path)
+        assert response.status_code == 200, path
+        assert "script-src 'self'" in response.headers["content-security-policy"]
+        assert "'unsafe-inline'" not in response.headers["content-security-policy"]
+        assert response.headers["cache-control"] == "no-store"
+    assert "innerHTML" not in client.get("/admin/admin.js").text  # LLM output must stay text
+    assert "content-security-policy" not in client.get("/health").headers
+
+
+def test_meta_lists_editable_slots_with_limits_and_needs_the_key(client: TestClient) -> None:
+    assert client.get("/api/landing/meta").status_code == 401
+    body = client.get("/api/landing/meta", headers=KEY).json()
+    limits = {s["slot"]: s["limit"] for s in body["slots"]}
+    assert limits["icp_summary"] == 140 and "image_1_url" in limits and "cta_url" not in limits
+    assert body["styles"] == ["screenshot", "outline"] and body["languages"] == ["fr", "en"]
+
+
+def test_a_failing_stale_job_cleanup_does_not_stop_the_app(monkeypatch: pytest.MonkeyPatch) -> None:
+    store = FakeStore()
+
+    async def boom(older_than_minutes: int = 30) -> None:
+        raise RuntimeError("database unreachable")
+
+    monkeypatch.setattr(store, "fail_stale_jobs", boom)
+    with TestClient(create_app(Pipeline(store, SETTINGS, llm=object()))) as test_client:  # type: ignore[arg-type]
+        assert test_client.get("/health").json() == {"ok": True}
+
+
+def test_a_database_failure_answers_502_with_a_readable_message(monkeypatch: pytest.MonkeyPatch, client: TestClient) -> None:
+    from landing_store import StoreError
+
+    async def down(limit: int = 50) -> list[dict[str, Any]]:
+        raise StoreError("GET /lp_jobs -> 526: <html>cloudflare</html>")
+
+    monkeypatch.setattr(client.store, "list_jobs", down)  # type: ignore[attr-defined]
+    response = client.get("/api/landing", headers=KEY)
+    assert response.status_code == 502 and "cloudflare" not in response.text and "base de données" in response.json()["detail"]

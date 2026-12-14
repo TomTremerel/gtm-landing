@@ -70,6 +70,16 @@ def _with_url(job: dict[str, Any], pipeline: Pipeline) -> dict[str, Any]:
     return {**job, "page_url": pipeline.page_url(job["id"])}
 
 
+@router.get("/meta")
+async def meta() -> dict[str, Any]:
+    """What the admin form needs to know: editable slots with their length limits, and the choices."""
+    return {
+        "slots": [{"slot": slot, "limit": SLOT_LIMITS.get(slot, 500)} for slot in EDITABLE_SLOTS],
+        "styles": list(STYLES),
+        "languages": ["fr", "en"],
+    }
+
+
 @router.post("", status_code=202)
 async def create_page(body: CreateRequest, pipeline: Pipeline = Depends(pipeline_of)) -> dict[str, Any]:
     if body.style not in STYLES:
