@@ -1,5 +1,5 @@
 
-## This fork: personalized proposal pages
+## Landing page clone generator
 
 This fork reuses the screenshot-to-code engine to generate a **proposal landing page per target company**. Input: a company domain. Output: a link `https://<site>/<uid>` to a page that copies the company's visual style and holds researched content (estimated ICP and buyer persona with the reasoning, public customers, competitors, lookalike prospects) plus a ready-to-send `mailto:` reply button.
 
