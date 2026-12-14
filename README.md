@@ -1,11 +1,5 @@
-# screenshot-to-code
 
-Convert screenshots, mockups, Figma designs, and screen recordings into clean, functional code using AI. The easiest way to try this is using [the hosted version at screenshottocode.com](https://screenshottocode.com), independently run by evolvAI LLC (email: screenshottocode@evolvai.biz).
-
-https://github.com/user-attachments/assets/ec08a5e6-9606-41c5-b03a-1bf47dfeba75
-
-
-## This fork: personalized proposal pages
+## Landing page clone generator
 
 This fork reuses the screenshot-to-code engine to generate a **proposal landing page per target company**. Input: a company domain. Output: a link `https://<site>/<uid>` to a page that copies the company's visual style and holds researched content (estimated ICP and buyer persona with the reasoning, public customers, competitors, lookalike prospects) plus a ready-to-send `mailto:` reply button.
 
