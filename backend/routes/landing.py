@@ -8,10 +8,12 @@ import re
 import socket
 from typing import Any
 
-from fastapi import APIRouter, Depends, Header, HTTPException, Request
+from fastapi import APIRouter, Depends, Header, HTTPException, Request, Response
 from pydantic import BaseModel, Field
 
+from landing_original import inspect_original
 from landing_pipeline import STYLES, JobRequest, Pipeline
+from landing_template import CaptureError, capture_bytes
 from prompts.landing import RESEARCH_SLOTS, SLOT_LIMITS
 
 _DOMAIN_RE = re.compile(r"^(?=.{4,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,24}$")
@@ -111,6 +113,34 @@ async def get_page(job_id: str, pipeline: Pipeline = Depends(pipeline_of)) -> di
         "template": {k: template[k] for k in ("version", "model", "validation_errors")} if template else None,
         "content": await pipeline.store.get_content(job_id),
     }
+
+
+async def _public_host(host: str) -> None:
+    """SSRF guard for inspect_original: it expects ValueError, not an HTTP error."""
+    try:
+        await _public_domain(host)
+    except HTTPException as error:
+        raise ValueError(error.detail) from None
+
+
+@router.get("/{job_id}/original")
+async def original_site(job_id: str, pipeline: Pipeline = Depends(pipeline_of)) -> dict[str, Any]:
+    """Whether the company's own site may be framed in the admin comparison."""
+    job = await _job_or_404(job_id, pipeline)
+    return await inspect_original(job["domain"], _public_host)
+
+
+@router.get("/{job_id}/original.jpg")
+async def original_screenshot(job_id: str, pipeline: Pipeline = Depends(pipeline_of)) -> Response:
+    """On-demand capture of the company's own site (one ScreenshotOne credit per call, hence never automatic)."""
+    job = await _job_or_404(job_id, pipeline)
+    if not pipeline.settings.screenshot_key:
+        raise HTTPException(503, "Capture indisponible : SCREENSHOTONE_ACCESS_KEY n'est pas configurée.")
+    try:
+        image = await capture_bytes(job["domain"], pipeline.settings.screenshot_key, quality="70")
+    except CaptureError:
+        raise HTTPException(502, "Le site bloque la capture automatique.") from None
+    return Response(image, media_type="image/jpeg", headers={"Cache-Control": "private, max-age=3600"})
 
 
 @router.patch("/{job_id}/content")

@@ -52,7 +52,10 @@ def slice_to_data_urls(image_bytes: bytes) -> list[str]:
     return urls
 
 
-async def capture_slices(domain: str, access_key: str, transport: httpx.AsyncBaseTransport | None = None) -> list[str]:
+async def capture_bytes(
+    domain: str, access_key: str, *, quality: str = "85", transport: httpx.AsyncBaseTransport | None = None
+) -> bytes:
+    """Full-page JPEG of the site from ScreenshotOne (one capture credit per call)."""
     params = {
         "access_key": access_key,
         "url": f"https://{domain}",
@@ -60,7 +63,7 @@ async def capture_slices(domain: str, access_key: str, transport: httpx.AsyncBas
         "viewport_width": "1440",
         "viewport_height": "900",
         "format": "jpeg",
-        "image_quality": "85",
+        "image_quality": quality,
         "block_ads": "true",
         "block_cookie_banners": "true",
         "delay": "3",
@@ -72,7 +75,11 @@ async def capture_slices(domain: str, access_key: str, transport: httpx.AsyncBas
             f"capture of {domain} failed ({response.status_code}); the site may block bots, "
             "send a screenshot with the request instead"
         )
-    return slice_to_data_urls(response.content)
+    return response.content
+
+
+async def capture_slices(domain: str, access_key: str, transport: httpx.AsyncBaseTransport | None = None) -> list[str]:
+    return slice_to_data_urls(await capture_bytes(domain, access_key, transport=transport))
 
 
 async def call_create_file(client: Any, model: str, messages: list[Any]) -> str:

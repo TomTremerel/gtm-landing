@@ -144,3 +144,71 @@ def test_a_database_failure_answers_502_with_a_readable_message(monkeypatch: pyt
     monkeypatch.setattr(client.store, "list_jobs", down)  # type: ignore[attr-defined]
     response = client.get("/api/landing", headers=KEY)
     assert response.status_code == 502 and "cloudflare" not in response.text and "base de données" in response.json()["detail"]
+
+
+def _seed_job(client: TestClient) -> None:
+    import asyncio
+
+    asyncio.run(client.store.create_job(domain="a.fr"))  # type: ignore[attr-defined]
+
+
+@pytest.mark.parametrize("suffix", ["original", "original.jpg"])
+def test_original_routes_need_the_key_and_a_known_job(client: TestClient, suffix: str) -> None:
+    assert client.get(f"/api/landing/{JOB_ID}/{suffix}").status_code == 401
+    assert client.get(f"/api/landing/{JOB_ID}/{suffix}", headers=KEY).status_code == 404
+
+
+def test_original_reports_whether_the_site_can_be_framed(monkeypatch: pytest.MonkeyPatch, client: TestClient) -> None:
+    _seed_job(client)
+    seen: list[str] = []
+
+    async def inspect(domain: str, validate_host: Any) -> dict[str, Any]:
+        seen.append(domain)
+        return {"url": f"https://{domain}", "embeddable": False, "reason": "Le site interdit"}
+
+    monkeypatch.setattr(routes, "inspect_original", inspect)
+    response = client.get(f"/api/landing/{JOB_ID}/original", headers=KEY)
+    assert response.json() == {"url": "https://a.fr", "embeddable": False, "reason": "Le site interdit"} and seen == ["a.fr"]
+
+
+async def test_the_redirect_guard_turns_http_errors_into_value_errors(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def refuse(raw: str) -> str:
+        raise routes.HTTPException(422, "not public")
+
+    monkeypatch.setattr(routes, "_public_domain", refuse)
+    with pytest.raises(ValueError):
+        await routes._public_host("internal.corp")
+
+
+def test_screenshot_is_unavailable_without_a_key(client: TestClient) -> None:
+    import dataclasses
+
+    _seed_job(client)
+    pipeline = client.app.state.pipeline  # type: ignore[attr-defined]
+    pipeline.settings = dataclasses.replace(pipeline.settings, screenshot_key="")
+    response = client.get(f"/api/landing/{JOB_ID}/original.jpg", headers=KEY)
+    assert response.status_code == 503 and "SCREENSHOTONE_ACCESS_KEY" in response.json()["detail"]
+
+
+def test_screenshot_failure_is_a_502_and_success_is_a_cacheable_jpeg(monkeypatch: pytest.MonkeyPatch, client: TestClient) -> None:
+    _seed_job(client)
+    calls: list[tuple[str, str, str]] = []
+
+    async def capture(domain: str, key: str, *, quality: str = "85") -> bytes:
+        calls.append((domain, key, quality))
+        if len(calls) == 1:
+            raise routes.CaptureError("blocked")
+        return b"\xff\xd8jpeg"
+
+    monkeypatch.setattr(routes, "capture_bytes", capture)
+    blocked = client.get(f"/api/landing/{JOB_ID}/original.jpg", headers=KEY)
+    assert blocked.status_code == 502 and blocked.json()["detail"] == "Le site bloque la capture automatique."
+    ok = client.get(f"/api/landing/{JOB_ID}/original.jpg", headers=KEY)
+    assert ok.status_code == 200 and ok.headers["content-type"] == "image/jpeg" and ok.content == b"\xff\xd8jpeg"
+    assert ok.headers["cache-control"] == "private, max-age=3600"
+    assert calls[-1] == ("a.fr", "s", "70")
+
+
+def test_admin_csp_lets_the_screenshot_blob_show_without_opening_scripts(client: TestClient) -> None:
+    csp = client.get("/admin/").headers["content-security-policy"]
+    assert "img-src https: data: blob:" in csp and "frame-src https:" in csp and "'unsafe-inline'" not in csp
