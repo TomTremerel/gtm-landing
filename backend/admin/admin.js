@@ -14,6 +14,9 @@ const MAX_SCREENSHOT_BYTES = 8 * 1024 * 1024;
 const SAVE_DELAY_MS = 800;
 const POLL_MS = 5000;
 const POLL_FAST_MS = 2000; // while a page is being generated or retouched
+const LIVE_RELOAD_DEBOUNCE_MS = 700; // after the last successful autosave
+const LIVE_LOADING_MAX_MS = 15000; // the loading overlay never stays longer than this
+const STEP_NAMES = { capture: "Screenshot capture", template: "Template", research: "Research", retouch: "Retouch", contacts: "Contact lookup" };
 const SUGGESTIONS = ["Rounder buttons", "Bigger headings", "Darker background", "More space between sections"];
 
 const $ = (id) => document.getElementById(id);
@@ -23,12 +26,11 @@ const state = {
   selected: null,
   ws: null, // DOM refs and per-page UI state of the page on screen, rebuilt on selection
   filter: "",
-  view: "split", // comparison layout: split | original | generated
-  tab: "content", // side panel: content | agent
+  view: "generated", // comparison view: generated (live iframe) | original (cached capture)
+  tab: "content", // side panel: content | agent | usage
   timer: null,
   loading: false,
-  captures: new Map(), // per job and side: { url (blob), busy, error, takenAt, requested }
-  stale: new Set(), // jobs whose generated capture predates an edit or a retouch
+  captures: new Map(), // per job, original site only: { url (blob), busy, error, takenAt }
   chats: new Map(), // per job: the agent conversation of this session (the API keeps only the last note)
 };
 
@@ -85,6 +87,19 @@ function ago(iso) {
   if (days === 1) return "yesterday";
   if (days < 30) return `${days} d ago`;
   return new Date(iso).toLocaleDateString("en", { day: "numeric", month: "short", year: "numeric" });
+}
+
+const nf = new Intl.NumberFormat("en-US");
+const count = (value) => nf.format(Number.isFinite(value) ? value : 0);
+// Dollars: 4 decimals below one cent, otherwise 2. Anything that is not a finite number is unknown and gives "".
+function money(value) {
+  if (typeof value !== "number" || !Number.isFinite(value)) return "";
+  return `$${value < 0.01 ? value.toFixed(4) : value.toFixed(2)}`;
+}
+const modelName = (model) => String(model ?? "").replace(/^[^/]+\//, "");
+const plural = (n, one, many = `${one}s`) => `${count(n)} ${n === 1 ? one : many}`;
+function hasUsage(usage) {
+  return !!usage && (usage.total_cost > 0 || usage.input_tokens > 0 || usage.output_tokens > 0 || usage.captures > 0 || usage.contact_lookups > 0 || (usage.entries?.length ?? 0) > 0);
 }
 
 const statusKind = (status) => (status === "ready" ? "s-ready" : status === "failed" ? "s-failed" : IN_PROGRESS.includes(status) && status !== "pending" ? "s-run" : "s-idle");
@@ -167,7 +182,6 @@ function logout(message = "") {
   state.selected = null;
   state.ws = null;
   state.jobs = [];
-  state.stale.clear();
   state.chats.clear();
   clearCaptures();
   $("workspace").replaceChildren();
@@ -192,10 +206,11 @@ function makeRow(job) {
     dot: h("span", { class: "dot", "aria-hidden": "true" }),
     label: h("span"),
     date: h("span"),
+    cost: h("span", { class: "row-cost", hidden: true }),
   };
   node.btn = h("button", { type: "button", class: "row", onclick: () => select(job.id) },
     node.avatar,
-    h("span", { class: "row-main" }, node.domain, h("span", { class: "row-sub" }, node.dot, node.label, h("span", { "aria-hidden": "true" }, "·"), node.date)));
+    h("span", { class: "row-main" }, node.domain, h("span", { class: "row-sub" }, node.dot, node.label, h("span", { "aria-hidden": "true" }, "·"), node.date, node.cost)));
   return node;
 }
 
@@ -206,6 +221,10 @@ function paintRow(node, job) {
   node.dot.className = `dot ${statusKind(job.status)}`;
   node.label.textContent = STATUS_LABELS[job.status] ?? job.status;
   node.date.textContent = ago(job.created_at);
+  const cost = money(job.usage?.total_cost);
+  const shown = !!cost && job.usage.total_cost > 0;
+  node.cost.hidden = !shown;
+  node.cost.textContent = shown ? `${cost}${job.usage.cost_complete === false ? "+" : ""}` : "";
   node.btn.setAttribute("aria-current", String(job.id === state.selected));
   node.btn.setAttribute("aria-label", `${job.domain}, ${STATUS_LABELS[job.status] ?? job.status}, ${ago(job.created_at)}`);
 }
@@ -230,7 +249,8 @@ function renderList() {
   }
   const same = nodes.length === list.children.length && nodes.every((node, i) => list.children[i] === node);
   if (!same) list.replaceChildren(...nodes);
-  $("list-count").textContent = state.jobs.length ? `${state.jobs.length} page${state.jobs.length > 1 ? "s" : ""}` : "";
+  const total = state.jobs.reduce((sum, job) => sum + (Number.isFinite(job.usage?.total_cost) ? job.usage.total_cost : 0), 0);
+  $("list-count").textContent = state.jobs.length ? `${plural(state.jobs.length, "page")}${total > 0 ? ` · ${money(total)} total` : ""}` : "";
 }
 
 async function refreshList() {
@@ -352,7 +372,6 @@ async function loadCapture(jobId, side, refresh = false) {
     if (entry.url) URL.revokeObjectURL(entry.url);
     entry.url = url;
     entry.takenAt = response.headers.get("X-Captured-At") || (refresh ? new Date().toISOString() : null);
-    if (side === "generated") state.stale.delete(jobId);
   } catch (error) {
     entry.error = error.message || "Screenshot failed.";
   }
@@ -360,54 +379,107 @@ async function loadCapture(jobId, side, refresh = false) {
   paintCapture(jobId, side);
 }
 
-function markStale(jobId) {
-  if (state.stale.has(jobId)) return;
-  state.stale.add(jobId);
-  paintCapture(jobId, "generated");
-}
-
-// Updates the existing nodes of a pane; the <img> is only touched when its blob changes.
+// Updates the existing nodes of the original pane; the <img> is only touched when its blob changes.
 function paintCapture(jobId, side) {
   const ws = state.ws;
-  if (!ws || ws.jobId !== jobId) return;
-  const pane = ws.panes[side];
+  if (!ws || ws.jobId !== jobId || side !== "original") return;
+  const pane = ws.panes.original;
   const entry = state.captures.get(captureKey(jobId, side));
-  const job = ws.job;
-  const waiting = side === "generated" && job?.status !== "ready";
-  const stale = side === "generated" && state.stale.has(jobId);
-  pane.loading.hidden = !(entry?.busy && !entry.url) && !waiting;
-  pane.loadingText.textContent = waiting ? "The screenshot will be available once the page is ready." : "Capturing… (10 to 40 seconds the first time)";
-  pane.spinner.hidden = waiting;
-  pane.failure.hidden = !(entry?.error && !entry.busy && !waiting);
+  pane.loading.hidden = !(entry?.busy && !entry.url);
+  pane.loadingText.textContent = "Capturing… (10 to 40 seconds the first time)";
+  pane.failure.hidden = !(entry?.error && !entry.busy);
   pane.failureText.textContent = entry?.error ?? "";
   pane.img.hidden = !entry?.url;
   if (entry?.url && pane.img.getAttribute("src") !== entry.url) pane.img.setAttribute("src", entry.url);
-  pane.stale.hidden = !stale || !entry?.url;
-  pane.refresh.hidden = waiting || (!entry?.url && !entry?.error);
+  pane.refresh.hidden = !entry?.url && !entry?.error;
   pane.refresh.disabled = !!entry?.busy;
-  pane.refresh.textContent = entry?.busy ? "Capturing…" : stale ? "Refresh screenshot (1 credit)" : entry?.url ? "Refresh (1 credit)" : "Retry";
-  pane.refresh.classList.toggle("btn-primary", stale && !entry?.busy);
+  pane.refresh.textContent = entry?.busy ? "Capturing…" : entry?.url ? "Refresh (1 credit)" : "Retry";
   pane.time.textContent = entry?.url ? (entry.takenAt ? `captured ${ago(entry.takenAt)}` : "saved screenshot") : "";
 }
 
 function makePane(side, label) {
   const pane = {
-    stale: h("span", { class: "badge is-stale", hidden: true }, "outdated"),
     time: h("span", { class: "muted small" }),
     refresh: h("button", { type: "button", class: "btn btn-small", onclick: () => loadCapture(state.ws.jobId, side, true) }),
     spinner: h("span", { class: "spinner", "aria-hidden": "true" }),
     loadingText: h("span"),
     failureText: h("p", { class: "form-error" }),
-    img: h("img", { class: "shot", alt: `Screenshot of the ${side === "original" ? "original site" : "generated page"}`, hidden: true }),
+    img: h("img", { class: "shot", alt: "Screenshot of the original site", hidden: true }),
   };
   pane.loading = h("div", { class: "pane-state skeleton", "aria-live": "polite" }, pane.spinner, pane.loadingText);
   pane.failure = h("div", { class: "pane-state", hidden: true }, pane.failureText);
   pane.el = h("div", { class: "pane", "data-side": side },
     h("div", { class: "pane-head" },
-      h("div", { class: "pane-title" }, h("strong", {}, label, pane.stale), pane.time),
+      h("div", { class: "pane-title" }, h("strong", {}, label), pane.time),
       pane.refresh),
     h("div", { class: "pane-body" }, pane.loading, pane.failure, pane.img));
   return pane;
+}
+
+// ---------- generated pane: a live iframe of the published page (no screenshot, no credit) ----------
+// One iframe element for the life of the workspace. It is only ever re-pointed (new ?v=) when the page becomes ready,
+// the template version changes, an autosave succeeded, or the admin clicks Reload. Polling alone never reloads it.
+
+const isPageUrl = (url) => isHttps(url) || /^http:\/\/localhost/.test(url ?? "");
+
+function makeLivePane(ws) {
+  const live = { src: null, version: undefined, stamp: 0, loads: 0, debounce: null, overlayTimer: null };
+  live.frame = h("iframe", { class: "live-frame", title: "Generated page, live preview", sandbox: "allow-scripts allow-popups allow-popups-to-escape-sandbox", referrerpolicy: "no-referrer", loading: "eager", hidden: true });
+  live.spinner = h("span", { class: "spinner", "aria-hidden": "true" });
+  live.overlay = h("div", { class: "live-overlay", "aria-live": "polite", hidden: true }, h("span", { class: "live-pill" }, live.spinner, "Loading…"));
+  live.waiting = h("div", { class: "pane-state" }, h("span", {}, "The preview will be available once the page is ready."));
+  live.reload = h("button", { type: "button", class: "btn btn-small", disabled: true, onclick: () => reloadLive(ws) }, "Reload");
+  live.frame.addEventListener("load", () => { if (live.src) hideLiveOverlay(live); });
+  const el = h("div", { class: "pane", "data-side": "generated" },
+    h("div", { class: "pane-head" },
+      h("div", { class: "pane-title" }, h("strong", {}, "Generated page")),
+      live.reload),
+    h("div", { class: "pane-body is-live" }, live.waiting, live.frame, live.overlay),
+    h("p", { class: "pane-foot muted small" }, "Live preview. Changes can take a few seconds to appear."));
+  ws.live = live;
+  return el;
+}
+
+function hideLiveOverlay(live) {
+  clearTimeout(live.overlayTimer);
+  live.overlay.hidden = true;
+}
+
+function reloadLive(ws) {
+  const live = ws.live;
+  const url = ws.job?.page_url;
+  if (!live || ws.job?.status !== "ready" || !isPageUrl(url)) return;
+  clearTimeout(live.debounce);
+  live.stamp = Math.max(Date.now(), live.stamp + 1);
+  live.src = `${url}?v=${live.stamp}`;
+  live.version = ws.job.template?.version ?? null;
+  live.loads += 1;
+  live.overlay.hidden = false;
+  clearTimeout(live.overlayTimer);
+  live.overlayTimer = setTimeout(() => hideLiveOverlay(live), LIVE_LOADING_MAX_MS);
+  live.frame.hidden = false;
+  live.waiting.hidden = true;
+  live.frame.setAttribute("src", live.src);
+}
+
+// Called on each poll: only a first ready state or a new template version reloads.
+function syncLive(ws, job) {
+  const live = ws.live;
+  const ready = job.status === "ready" && isPageUrl(job.page_url);
+  live.reload.disabled = !ready;
+  if (!ready) {
+    if (!live.src) { live.waiting.hidden = false; live.frame.hidden = true; }
+    return;
+  }
+  const version = job.template?.version ?? null;
+  if (!live.src || version !== live.version) reloadLive(ws);
+}
+
+function scheduleLiveReload(jobId) {
+  const ws = state.ws;
+  if (!ws || ws.jobId !== jobId || !ws.live) return;
+  clearTimeout(ws.live.debounce);
+  ws.live.debounce = setTimeout(() => { if (state.ws === ws) reloadLive(ws); }, LIVE_RELOAD_DEBOUNCE_MS);
 }
 
 // ---------- workspace ----------
@@ -444,13 +516,14 @@ function select(jobId) {
 }
 
 function buildWorkspace(jobId, job) {
-  const ws = { jobId, job: null, fields: new Map(), fieldsBuilt: false, sections: [], version: undefined };
+  const ws = { jobId, job: null, fields: new Map(), fieldsBuilt: false, sections: [] };
   state.ws = ws;
   ws.title = h("h1", { class: "ws-title" }, job?.domain ?? "");
   ws.pill = h("span", { class: "pill" });
   ws.pillDot = h("span", { class: "dot", "aria-hidden": "true" });
   ws.pillText = h("span");
   ws.pill.append(ws.pillDot, ws.pillText);
+  ws.cost = h("span", { class: "cost-chip", hidden: true });
   ws.meta = h("p", { class: "ws-meta" });
   ws.copy = h("button", { type: "button", class: "btn", onclick: copyLink }, "Copy link");
   ws.open = h("a", { class: "btn btn-primary", target: "_blank", rel: "noopener noreferrer" }, "Open page");
@@ -458,7 +531,7 @@ function buildWorkspace(jobId, job) {
   ws.recreate = h("button", { type: "button", class: "btn", onclick: () => openCreate(ws.job?.domain ?? job?.domain ?? "") }, "Recreate");
   const head = h("header", { class: "ws-head" },
     h("button", { type: "button", class: "btn btn-quiet btn-small back-btn", onclick: showList }, "‹ Pages"),
-    h("div", { class: "ws-id" }, h("div", { class: "ws-title-row" }, ws.title, ws.pill), ws.meta),
+    h("div", { class: "ws-id" }, h("div", { class: "ws-title-row" }, ws.title, ws.pill, ws.cost), ws.meta),
     h("div", { class: "actions" }, ws.copy, ws.open, ws.openOriginal, ws.recreate));
 
   // Banner: progress stepper, retouch notice or failure, one visible at a time.
@@ -474,10 +547,10 @@ function buildWorkspace(jobId, job) {
     h("button", { type: "button", class: "btn", onclick: () => openCreate(ws.job?.domain ?? "") }, "Recreate"));
   ws.banner = h("div", { class: "banner", "aria-live": "polite", hidden: true }, ws.stepList, ws.retouchNote, ws.alert);
 
-  ws.panes = { original: makePane("original", "Original site"), generated: makePane("generated", "Generated page") };
-  const viewRadios = [["split", "Side by side"], ["original", "Original"], ["generated", "Generated"]].map(([value, label]) =>
+  ws.panes = { original: makePane("original", "Original site") };
+  const viewRadios = [["generated", "Generated"], ["original", "Original"]].map(([value, label]) =>
     h("label", {}, h("input", { type: "radio", name: "view", value, checked: state.view === value, onchange: () => { state.view = value; ws.paneGrid.dataset.view = value; } }), h("span", {}, label)));
-  ws.paneGrid = h("div", { class: "panes", "data-view": state.view }, ws.panes.original.el, ws.panes.generated.el);
+  ws.paneGrid = h("div", { class: "panes", "data-view": state.view }, makeLivePane(ws), ws.panes.original.el);
   const compare = h("section", { class: "compare", "aria-label": "Comparison" },
     h("div", { class: "compare-bar" }, h("h2", {}, "Comparison"), h("div", { class: "segmented", role: "radiogroup", "aria-label": "View" }, viewRadios)),
     ws.paneGrid);
@@ -491,7 +564,6 @@ function buildWorkspace(jobId, job) {
   ws.headObserver.observe(head);
   loadCapture(jobId, "original");
   paintCapture(jobId, "original");
-  paintCapture(jobId, "generated");
 }
 
 async function copyLink() {
@@ -515,6 +587,7 @@ function updateHeader(job) {
   ws.pill.className = `pill ${statusKind(job.status)}`;
   ws.pillDot.className = `dot ${statusKind(job.status)}`;
   ws.pillText.textContent = STATUS_LABELS[job.status] ?? job.status;
+  paintCost(ws, job.usage);
   const parts = [];
   if (job.template) parts.push(`template v${job.template.version} · ${String(job.template.model ?? "").replace(/^[^/]+\//, "")}`);
   else if (job.template === null) parts.push("no template yet");
@@ -527,6 +600,16 @@ function updateHeader(job) {
   ws.copy.disabled = !ready;
   ws.openOriginal.setAttribute("href", `https://${job.domain}`);
   ws.openOriginal.hidden = !isHttps(`https://${job.domain}`);
+}
+
+function paintCost(ws, usage) {
+  const shown = hasUsage(usage) && money(usage.total_cost) !== "";
+  ws.cost.hidden = !shown;
+  if (!shown) { ws.cost.textContent = ""; ws.cost.removeAttribute("title"); return; }
+  const complete = usage.cost_complete !== false;
+  ws.cost.textContent = `${money(usage.total_cost)}${complete ? "" : "+"}`;
+  const tokens = `${count(usage.input_tokens)} tokens in, ${count(usage.output_tokens)} out.`;
+  ws.cost.setAttribute("title", complete ? tokens : `${tokens} Some calls did not report a cost, so the real total is higher.`);
 }
 
 function updateBanner(job) {
@@ -551,7 +634,7 @@ function updateBanner(job) {
 // ---------- side panel: tabs ----------
 
 function buildSide(ws) {
-  const tabDefs = [["content", "Content"], ["agent", "Agent"]];
+  const tabDefs = [["content", "Content"], ["agent", "Agent"], ["usage", "Usage"]];
   ws.tabs = {};
   ws.panels = {};
   const tablist = h("div", { class: "tabs", role: "tablist", "aria-label": "Side panel", onkeydown: (event) => {
@@ -568,7 +651,8 @@ function buildSide(ws) {
   }
   buildContentPanel(ws);
   buildAgentPanel(ws);
-  ws.side = h("aside", { class: "side" }, tablist, ws.panels.content, ws.panels.agent);
+  buildUsagePanel(ws);
+  ws.side = h("aside", { class: "side" }, tablist, ws.panels.content, ws.panels.agent, ws.panels.usage);
   setTab(state.tab);
 }
 
@@ -582,6 +666,49 @@ function setTab(id, focus = false) {
   }
   if (focus) ws.tabs[id].focus();
   if (id === "content") for (const field of ws.fields.values()) autosize(field.input);
+}
+
+// ---------- usage tab: what this page cost ----------
+
+function buildUsagePanel(ws) {
+  ws.usageBody = h("div", { class: "usage-body" });
+  ws.usageSignature = null;
+  ws.panels.usage = h("div", { class: "tabpanel", role: "tabpanel", id: "panel-usage", "aria-labelledby": "tab-usage" },
+    h("div", { class: "scroll" }, ws.usageBody));
+}
+
+const numCell = (value) => h("td", { class: "num" }, value ? count(value) : "–");
+
+// Rebuilt only when the data (or a relative time) changes. The tab holds nothing editable, so nothing is lost.
+function renderUsage(ws, usage) {
+  const entries = [...(usage?.entries ?? [])].sort((a, b) => String(b.at ?? "").localeCompare(String(a.at ?? "")));
+  const signature = JSON.stringify([usage, entries.map((e) => ago(e.at))]);
+  if (signature === ws.usageSignature) return;
+  ws.usageSignature = signature;
+  if (!hasUsage(usage) || !entries.length) {
+    ws.usageBody.replaceChildren(h("p", { class: "usage-empty muted" }, "No usage recorded for this page yet."));
+    return;
+  }
+  const rows = entries.map((entry) => {
+    const units = entry.step === "capture" ? plural(entry.units ?? 0, "screenshot") : entry.step === "contacts" ? plural(entry.units ?? 0, "Apollo lookup") : "";
+    const detail = modelName(entry.model) || units;
+    return h("tr", {},
+      h("td", {}, h("span", { class: "usage-step" }, STEP_NAMES[entry.step] ?? String(entry.step ?? "Other")), detail ? h("span", { class: "usage-sub" }, detail) : ""),
+      numCell(entry.input_tokens), numCell(entry.output_tokens),
+      h("td", { class: "num" }, money(entry.cost) || "–"),
+      h("td", { class: "when" }, ago(entry.at)));
+  });
+  const complete = usage.cost_complete !== false;
+  const table = h("table", { class: "usage-table" },
+    h("thead", {}, h("tr", {}, h("th", { scope: "col" }, "Step"), h("th", { scope: "col", class: "num" }, "In"), h("th", { scope: "col", class: "num" }, "Out"), h("th", { scope: "col", class: "num" }, "Cost"), h("th", { scope: "col" }, "When"))),
+    h("tbody", {}, rows),
+    h("tfoot", {}, h("tr", {}, h("th", { scope: "row" }, "Total"), numCell(usage.input_tokens), numCell(usage.output_tokens),
+      h("td", { class: "num" }, `${money(usage.total_cost) || "$0.00"}${complete ? "" : "+"}`), h("td", {}))));
+  const counts = [usage.captures > 0 ? plural(usage.captures, "screenshot") : "", usage.contact_lookups > 0 ? plural(usage.contact_lookups, "Apollo lookup") : ""].filter(Boolean).join(", ");
+  ws.usageBody.replaceChildren(
+    h("div", { class: "usage-scroll" }, table),
+    h("p", { class: "usage-note muted small" }, "Screenshot captures and Apollo lookups use plan credits and are not included in the dollar total.", counts ? h("strong", {}, ` ${counts}.`) : ""),
+    complete ? "" : h("p", { class: "usage-note muted small" }, "Some calls did not report a cost, so the total is a lower bound."));
 }
 
 // ---------- content tab: autosaving fields ----------
@@ -767,7 +894,7 @@ async function saveNow(field) {
     setSaveState(field, "ok");
     clearTimeout(field.okTimer);
     field.okTimer = setTimeout(() => { if (field.status.classList.contains("is-ok")) setSaveState(field, "idle"); }, 2500);
-    markStale(field.jobId);
+    scheduleLiveReload(field.jobId);
   } catch (error) {
     if (error.message !== "auth") setSaveState(field, "err", error.message);
     toast(`${field.label} : ${error.message}`, true);
@@ -951,7 +1078,6 @@ function trackAgent(job) {
     } else if (answered && (note !== wait.baseNote || version !== wait.baseVersion)) {
       pushMsg(ws.jobId, "bot", note ?? "The new template version is ready.", version ? `Template v${version}` : "");
       chat.awaiting = null;
-      markStale(ws.jobId);
     } else if (job.status === "ready" && !wait.sawRunning && Date.now() - wait.sentAt > 25000) {
       pushMsg(ws.jobId, "err", "No reply from the agent. Try again in a moment.");
       chat.awaiting = null;
@@ -960,7 +1086,6 @@ function trackAgent(job) {
     chat.seenVersion = version ?? null;
     chat.seenError = retouchError;
   } else {
-    if (version !== undefined && chat.seenVersion !== null && version > chat.seenVersion) markStale(ws.jobId); // retouched elsewhere
     chat.seenNote = note;
     chat.seenVersion = version ?? null;
     chat.seenError = retouchError;
@@ -994,15 +1119,16 @@ function onDetail(job, startedAt) {
   updateHeader(job);
   updateBanner(job);
   const index = state.jobs.findIndex((item) => item.id === job.id);
-  if (index >= 0 && (state.jobs[index].status !== job.status)) { state.jobs[index] = { ...state.jobs[index], status: job.status }; renderList(); }
-  if (job.status === "ready") loadCapture(job.id, "generated");
-  paintCapture(job.id, "generated");
+  const usageSummary = job.usage ? Object.fromEntries(Object.entries(job.usage).filter(([key]) => key !== "entries")) : undefined;
+  if (index >= 0 && (state.jobs[index].status !== job.status || JSON.stringify(state.jobs[index].usage) !== JSON.stringify(usageSummary))) {
+    state.jobs[index] = { ...state.jobs[index], status: job.status, usage: usageSummary };
+    renderList();
+  }
   paintCapture(job.id, "original");
+  syncLive(ws, job);
+  renderUsage(ws, job.usage);
   trackAgent(job);
   syncContent(job.content ?? [], startedAt);
-  const version = job.template?.version;
-  if (ws.version !== undefined && version > ws.version) markStale(job.id);
-  ws.version = version;
 }
 
 function stopPolling() {
@@ -1029,7 +1155,6 @@ function paintTimes() {
   const ws = state.ws;
   if (ws.job) updateHeader(ws.job);
   paintCapture(ws.jobId, "original");
-  paintCapture(ws.jobId, "generated");
 }
 
 // ---------- boot ----------
