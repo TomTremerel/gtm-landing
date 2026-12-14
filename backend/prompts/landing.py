@@ -35,7 +35,14 @@ RESEARCH_SLOTS = (
         for part in ("name", "domain", "why")
     ),
 )
-ALL_SLOTS_ORDERED = (*STATIC_SLOTS, *RESEARCH_SLOTS)
+# Best person to reach at each lookalike (Apollo): name, job title, photo URL, LinkedIn URL. Filled by code
+# from the contact tool's results, never by the researcher's text.
+CONTACT_SLOTS = tuple(
+    f"lookalike_{n}_contact_{part}"
+    for n in range(1, LOOKALIKE_COUNT + 1)
+    for part in ("name", "title", "photo", "linkedin")
+)
+ALL_SLOTS_ORDERED = (*STATIC_SLOTS, *RESEARCH_SLOTS, *CONTACT_SLOTS)
 ALL_SLOTS = frozenset(ALL_SLOTS_ORDERED)
 
 # Max characters per researcher slot. Must match the slot table of
@@ -92,6 +99,8 @@ FIXED_TEXTS = (
     "Lookalikes",
     "Who you compete with",
     "How they differ",
+    "Who to contact",
+    "LinkedIn",
 )
 
 # Fixed texts in French, keyed by the English text. Used when the page is written in French.
@@ -117,13 +126,17 @@ FIXED_TEXTS_FR = {
     "Lookalikes": "Similaires",
     "Who you compete with": "Vos concurrents",
     "How they differ": "En quoi ils diffèrent",
+    "Who to contact": "Qui contacter",
+    "LinkedIn": "LinkedIn",
 }
 
 _PLACEHOLDER_RE = re.compile(r"\{\{\s*([a-z0-9_]+)\s*\}\}")
 _DATA_IF_RE = re.compile(r'data-if="([^"]*)"')
 _ATTR_WITH_PLACEHOLDER_RE = re.compile(r'([\w:-]+)\s*=\s*"[^"]*\{\{[^"]*"')
-# The only images allowed: the header logo and the two site photos, whose src is exactly their slot.
-_SLOT_IMG_RE = re.compile(r'<img\b[^>]*\bsrc="\{\{(?:logo_url|image_[12]_url)\}\}"[^>]*>', re.IGNORECASE)
+# The only images allowed: the header logo, the two site photos and the contact photos, whose src is exactly their slot.
+_SLOT_IMG_RE = re.compile(
+    r'<img\b[^>]*\bsrc="\{\{(?:logo_url|image_[12]_url|lookalike_[1-5]_contact_photo)\}\}"[^>]*>', re.IGNORECASE
+)
 
 
 def validate_landing_html(html: str) -> list[str]:
@@ -156,7 +169,10 @@ def validate_landing_html(html: str) -> list[str]:
         errors.append(f"placeholders are only allowed in text and href, found in: {', '.join(bad_attrs)}")
 
     if re.search(r"<img\b", html_without_logo, re.IGNORECASE):
-        errors.append('<img> is only allowed with src="{{logo_url}}", "{{image_1_url}}" or "{{image_2_url}}"')
+        errors.append(
+            '<img> is only allowed with src="{{logo_url}}", "{{image_1_url}}", "{{image_2_url}}" '
+            'or "{{lookalike_N_contact_photo}}"'
+        )
 
     return errors
 
@@ -191,7 +207,7 @@ A proposal page that a job candidate sends to the company shown in the screensho
 - Write the placeholders literally in the HTML. Never write sample text, lorem ipsum, or the company's own wording in their place.
 - Use ONLY these slot names, and use EACH of them at least once:
 {slot_list}
-- Placeholders may appear in text content and in exactly three kinds of href: href="{placeholder("cta_url")}", href="{placeholder("repo_url")}" (closing band only) and href="https://{lookalike_example}" (one per lookalike). Plus images: src="{placeholder("logo_url")}" on the header logo, src="{placeholder("image_1_url")}" and src="{placeholder("image_2_url")}" on the two photos (see Images). Never in class, style, alt, id, title, other src or script.
+- Placeholders may appear in text content and in exactly four kinds of href: href="{placeholder("lookalike_N_contact_linkedin")}" (N = 1 to {LOOKALIKE_COUNT}, in the contact panel),  href="{placeholder("cta_url")}", href="{placeholder("repo_url")}" (closing band only) and href="https://{lookalike_example}" (one per lookalike). Plus images: src="{placeholder("logo_url")}" on the header logo, src="{placeholder("image_1_url")}" and src="{placeholder("image_2_url")}" on the two photos (see Images), and src="{placeholder("lookalike_N_contact_photo")}" on each contact photo. Never in class, style, alt, id, title, other src or script.
 - Values are short: a phrase or one sentence, rarely above 150 characters. Make them prominent (large type, generous spacing) rather than dense. Still let every block grow with its text: no fixed heights, no line clamping, no truncation.
 
 ## Hide empty blocks
@@ -215,6 +231,7 @@ The navigation labels are "ICP", "Persona", "Customers", "Competitors" and "Look
 6. Customers ("Customers you show publicly"): {placeholder("known_customers")} in the style of the screenshot's customer or logo section, as text only.
 7. Competitors ("Who you compete with"): {COMPETITOR_COUNT} compact cards. Each shows name, domain as a link, and "How they differ" with the diff text.
 8. Lookalikes ("Companies that may fit"): {LOOKALIKE_COUNT} cards in the style of the screenshot's card or feature grid. Each card shows name, domain as a link, and "Why they fit" with the why text.
+   Each lookalike card also has a contact panel, hidden until the visitor clicks the card's "Who to contact" button (use a <details>/<summary> element styled as the button, or a button toggling a class with a small inline <script> that contains NO placeholder). The panel shows, in the style of the screenshot's cards and in the page's accent colors: the person's photo as <img src="{placeholder("lookalike_N_contact_photo")}" alt="" loading="lazy" referrerpolicy="no-referrer"> (round or with the screenshot's picture radius, object-cover, fixed square size), the name {placeholder("lookalike_N_contact_name")}, the job title {placeholder("lookalike_N_contact_title")}, and a link with the fixed text "LinkedIn" whose href is {placeholder("lookalike_N_contact_linkedin")}. Never show an email address or a phone number. Wrap the whole button + panel in data-if="lookalike_N_contact_name", wrap the photo in data-if="lookalike_N_contact_photo" and the LinkedIn link in data-if="lookalike_N_contact_linkedin". Because this part is opened by a click, it must not change the card's size when closed.
 9. Closing band: {placeholder("repo_label")} as a button linking to {placeholder("repo_url")} (not to cta_url), styled like the screenshot's closing call to action. The header and hero buttons keep {placeholder("cta_label")} and {placeholder("cta_url")}.
 
 ## Images

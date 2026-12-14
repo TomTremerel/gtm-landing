@@ -13,6 +13,7 @@ from typing import Any
 
 from openai import AsyncOpenAI
 
+from landing_apollo import ApolloClient, ContactTool, contact_rows
 from landing_content import (
     build_content,
     build_cta_mailto,
@@ -43,6 +44,8 @@ class Settings:
     page_base_url: str
     template_model: str = "anthropic/claude-sonnet-5.5"
     research_model: str = "google/gemini-3.8-flash"
+    # Optional: without it the researcher has no contact tool and the contact panels stay hidden.
+    apollo_key: str = ""
 
     @classmethod
     def from_env(cls) -> "Settings":
@@ -55,6 +58,7 @@ class Settings:
             page_base_url=os.environ["PUBLIC_PAGE_BASE_URL"].rstrip("/"),
             template_model=os.environ.get("TEMPLATE_MODEL", "anthropic/claude-sonnet-5.5"),
             research_model=os.environ.get("RESEARCH_MODEL", "google/gemini-3.8-flash"),
+            apollo_key=os.environ.get("APOLLO_API_KEY", ""),
         )
 
 
@@ -116,7 +120,9 @@ class Pipeline:
         )
         return {"images": images, "design_tokens": await fetch_design_tokens(request.domain, pages)}
 
-    async def research(self, request: JobRequest, pages: dict[str, str]) -> dict[str, Any]:
+    async def research(
+        self, request: JobRequest, pages: dict[str, str], contact_tool: ContactTool | None = None
+    ) -> dict[str, Any]:
         raw, cost = await run_research(
             domain=request.domain,
             today=date.today(),
@@ -126,6 +132,7 @@ class Pipeline:
             api_key=self.settings.openrouter_key,
             base_url=self.settings.openrouter_base_url,
             model=self.settings.research_model,
+            contact_tool=contact_tool,
         )
         logger.info("research %s cost $%.3f", request.domain, cost)
         return raw
@@ -150,11 +157,17 @@ class Pipeline:
         await self.store.save_template(job_id, html=html, model=self.settings.template_model, validation_errors=[])
 
         await self.store.set_status(job_id, "researching")
-        raw = await self.research(request, pages)
+        apollo = ApolloClient(self.settings.apollo_key) if self.settings.apollo_key else None
+        contact_tool = ContactTool(apollo) if apollo else None
+        try:
+            raw = await self.research(request, pages, contact_tool)
+        finally:
+            if apollo:
+                await apollo.aclose()
         content = build_content(raw, pages, date.today())
         if content.rejected or content.too_long:
             logger.info("job %s: rejected=%s too_long=%s", job_id, content.rejected, content.too_long)
-        rows = [*content.slots, *image_slots(await find_images(request.domain, pages), f"https://{request.domain}")]
+        rows = [*content.slots, *(contact_rows(content.slots, contact_tool.found) if contact_tool else []), *image_slots(await find_images(request.domain, pages), f"https://{request.domain}")]
         if logo := await find_logo(request.domain, pages):
             rows.append(logo_slot(logo, f"https://{request.domain}"))
         await self.store.save_content(job_id, rows, self.settings.research_model)

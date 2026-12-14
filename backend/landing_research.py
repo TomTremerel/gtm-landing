@@ -8,7 +8,7 @@ import json
 import re
 from datetime import date
 from pathlib import Path
-from typing import Any
+from typing import Any, Protocol
 
 import httpx
 
@@ -18,8 +18,19 @@ MAX_PAGE_TEXT = 14_000
 MAX_TOTAL_TEXT = 30_000
 
 
+MAX_TOOL_TURNS = 10
+
+
 class ResearchError(Exception):
     pass
+
+
+class ContactFinder(Protocol):
+    """A tool the researcher may call. `spec` is its OpenAI function definition, `run` executes one call."""
+
+    spec: dict[str, Any]
+
+    async def run(self, arguments: str) -> str: ...
 
 
 def pages_to_text(pages: dict[str, str]) -> str:
@@ -47,6 +58,7 @@ Extra rules for this run:
 - Find them with targeted searches (local trade press, regional business news, job postings for the buyer persona's roles, directories), not generic funding news.
 - Every lookalike needs a dated signal (within the last 12 months) with its source URL and a verbatim evidence_quote. If you cannot support 5, return fewer. Never invent.
 - known_customers: only companies named on the company's own pages, taken from the page text below.
+- If you have the find_best_contact tool: once you have chosen your final lookalikes, call it once for each of them, with the company's web domain and the job titles of the persona that buys this product (most likely first, in the company's language). The page is filled from the tool's results by a program: do not copy contact details into your JSON and never invent a person.
 
 Text of the company's own pages (raw, for known customers and ICP):
 {pages_to_text(pages)}
@@ -82,36 +94,46 @@ async def run_research(
     base_url: str,
     model: str,
     max_searches: int = 30,
+    contact_tool: ContactFinder | None = None,
     transport: httpx.AsyncBaseTransport | None = None,
 ) -> tuple[dict[str, Any], float]:
-    """Run the researcher. Returns its JSON and the cost reported by OpenRouter, in dollars."""
-    body = {
-        "model": model,
-        "messages": build_research_messages(
-            domain=domain, today=today, language=language, job_posting_url=job_posting_url, pages=pages
-        ),
-        "tools": [
-            {
-                "type": "openrouter:web_search",
-                "parameters": {
-                    "engine": "native",
-                    "max_results": 8,
-                    "max_total_results": max_searches,
-                    "search_context_size": "medium",
-                },
-            }
-        ],
-        "max_tokens": 16000,
-        "usage": {"include": True},
-    }
+    """Run the researcher. Returns its JSON and the cost reported by OpenRouter, in dollars.
+
+    The web search is an OpenRouter server tool (run by OpenRouter, invisible here). `contact_tool` is a
+    function tool: when the model calls it, this loop runs it and sends the result back.
+    """
+    tools: list[dict[str, Any]] = [
+        {
+            "type": "openrouter:web_search",
+            "parameters": {"engine": "native", "max_results": 8, "max_total_results": max_searches, "search_context_size": "medium"},
+        }
+    ]
+    if contact_tool is not None:
+        tools.append(contact_tool.spec)
+    messages: list[dict[str, Any]] = list(
+        build_research_messages(domain=domain, today=today, language=language, job_posting_url=job_posting_url, pages=pages)
+    )
+    cost = 0.0
     async with httpx.AsyncClient(timeout=420, transport=transport) as client:
-        response = await client.post(
-            f"{base_url.rstrip('/')}/chat/completions",
-            headers={"Authorization": f"Bearer {api_key}"},
-            json=body,
-        )
-    if response.is_error:
-        raise ResearchError(f"OpenRouter answered {response.status_code}: {response.text[:300]}")
-    payload = response.json()
-    content = (payload["choices"][0]["message"].get("content") or "")
-    return parse_research_json(content), float((payload.get("usage") or {}).get("cost") or 0)
+        for _ in range(MAX_TOOL_TURNS):
+            response = await client.post(
+                f"{base_url.rstrip('/')}/chat/completions",
+                headers={"Authorization": f"Bearer {api_key}"},
+                json={"model": model, "messages": messages, "tools": tools, "max_tokens": 16000, "usage": {"include": True}},
+            )
+            if response.is_error:
+                raise ResearchError(f"OpenRouter answered {response.status_code}: {response.text[:300]}")
+            payload = response.json()
+            cost += float((payload.get("usage") or {}).get("cost") or 0)
+            message = payload["choices"][0]["message"]
+            calls = message.get("tool_calls") or []
+            if not calls:
+                return parse_research_json(message.get("content") or ""), cost
+            messages.append({"role": "assistant", "content": message.get("content") or "", "tool_calls": calls})
+            for call in calls:
+                if contact_tool is not None and call["function"]["name"] == contact_tool.spec["function"]["name"]:
+                    result = await contact_tool.run(call["function"]["arguments"])
+                else:
+                    result = json.dumps({"error": "unknown tool"})
+                messages.append({"role": "tool", "tool_call_id": call["id"], "content": result})
+    raise ResearchError("the researcher kept calling tools without answering")

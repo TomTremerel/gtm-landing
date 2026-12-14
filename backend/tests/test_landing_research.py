@@ -50,3 +50,58 @@ async def test_run_research_turns_an_http_error_into_research_error() -> None:
             api_key="k", base_url="https://or.test", model="m",
             transport=httpx.MockTransport(lambda r: httpx.Response(402, text="no credits")),
         )
+
+
+class _FakeContactTool:
+    spec = {"type": "function", "function": {"name": "find_best_contact", "parameters": {}}}
+
+    def __init__(self) -> None:
+        self.arguments: list[str] = []
+
+    async def run(self, arguments: str) -> str:
+        self.arguments.append(arguments)
+        return '{"found": true, "name": "Claire Martin"}'
+
+
+async def test_tool_calls_are_run_and_answered_until_the_model_returns_the_json() -> None:
+    sent: list[dict] = []  # type: ignore[type-arg]
+    replies = [
+        {"choices": [{"message": {"content": "", "tool_calls": [{"id": "c1", "function": {"name": "find_best_contact", "arguments": '{"company_domain": "a.fr"}'}}]}}], "usage": {"cost": 0.1}},
+        {"choices": [{"message": {"content": '{"slots": []}'}}], "usage": {"cost": 0.2}},
+    ]
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        sent.append(json.loads(request.content))
+        return httpx.Response(200, json=replies.pop(0))
+
+    tool = _FakeContactTool()
+    raw, cost = await run_research(
+        domain="acme.fr", today=date(2026, 12, 7), language="fr", job_posting_url=None, pages={},
+        api_key="k", base_url="https://or.test", model="m", contact_tool=tool, transport=httpx.MockTransport(handler),
+    )
+    assert raw == {"slots": []} and round(cost, 2) == 0.3 and tool.arguments == ['{"company_domain": "a.fr"}']
+    assert [t.get("type") for t in sent[0]["tools"]] == ["openrouter:web_search", "function"]
+    assert sent[1]["messages"][-1] == {"role": "tool", "tool_call_id": "c1", "content": '{"found": true, "name": "Claire Martin"}'}
+
+
+async def test_without_a_contact_tool_only_the_web_search_is_offered() -> None:
+    sent: list[dict] = []  # type: ignore[type-arg]
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        sent.append(json.loads(request.content))
+        return httpx.Response(200, json={"choices": [{"message": {"content": '{"slots": []}'}}]})
+
+    await run_research(
+        domain="a.fr", today=date(2026, 12, 7), language="en", job_posting_url=None, pages={},
+        api_key="k", base_url="https://or.test", model="m", transport=httpx.MockTransport(handler),
+    )
+    assert [t["type"] for t in sent[0]["tools"]] == ["openrouter:web_search"]
+
+
+async def test_a_model_that_never_stops_calling_tools_is_cut_off() -> None:
+    reply = {"choices": [{"message": {"content": "", "tool_calls": [{"id": "c", "function": {"name": "other", "arguments": "{}"}}]}}]}
+    with pytest.raises(ResearchError, match="without answering"):
+        await run_research(
+            domain="a.fr", today=date(2026, 12, 7), language="en", job_posting_url=None, pages={},
+            api_key="k", base_url="https://or.test", model="m", transport=httpx.MockTransport(lambda r: httpx.Response(200, json=reply)),
+        )

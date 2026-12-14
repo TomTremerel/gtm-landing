@@ -16,7 +16,7 @@ def _valid_html() -> str:
 
 
 def test_slot_names_are_unique_and_counted() -> None:
-    assert len(ALL_SLOTS_ORDERED) == len(ALL_SLOTS) == 8 + 12 + 9 + 15
+    assert len(ALL_SLOTS_ORDERED) == len(ALL_SLOTS) == 8 + 12 + 9 + 15 + 20
 
 
 def test_valid_html_passes() -> None:
@@ -102,3 +102,12 @@ def test_page_outline_replaces_the_screenshot_when_no_image() -> None:
     assert "No screenshot is provided." in text and "h1 100x50 y0 {font Inter}" in text
     with_image = build_landing_prompt_messages(["data:image/jpeg;base64,AA"], "en", page_outline="x")[1]["content"][-1]["text"]
     assert "No screenshot is provided." not in with_image
+
+
+def test_contact_panel_is_part_of_the_brief_and_contact_photos_are_allowed_images() -> None:
+    text = build_landing_prompt_messages([], "fr")[1]["content"][-1]["text"]
+    assert "Who to contact" in text and "Qui contacter" in text and "Never show an email address or a phone number" in text
+    assert "lookalike_1_contact_photo" in text and "exactly four kinds of href" in text
+    ok = _valid_html().replace("</body>", '<img src="{{lookalike_3_contact_photo}}" alt=""></body>')
+    assert validate_landing_html(ok) == []
+    assert any("<img>" in e for e in validate_landing_html(ok.replace("{{lookalike_3_contact_photo}}", "{{lookalike_9_contact_photo}}")))

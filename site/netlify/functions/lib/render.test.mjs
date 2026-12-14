@@ -58,3 +58,13 @@ test("repo_url must be https", () => {
   assert.match(render(page, { repo_url: "https://github.com/a/b", repo_label: "Code" }), /<a href="https:\/\/github\.com\/a\/b">Code<\/a>/);
   assert.match(render(page, { repo_url: "javascript:alert(1)", repo_label: "Code" }), /<a href="">Code<\/a>/);
 });
+
+test("contact photo must be https and the LinkedIn link must be a linkedin.com profile", () => {
+  const page = '<img src="{{lookalike_1_contact_photo}}"><a href="{{lookalike_1_contact_linkedin}}">in</a>';
+  const ok = render(page, { lookalike_1_contact_photo: "https://media.licdn.com/a.jpg", lookalike_1_contact_linkedin: "https://www.linkedin.com/in/claire-martin" });
+  assert.match(ok, /src="https:\/\/media\.licdn\.com\/a\.jpg"/);
+  assert.match(ok, /href="https:\/\/www\.linkedin\.com\/in\/claire-martin"/);
+  for (const bad of ["https://evil.com/in/x", "javascript:alert(1)", "http://www.linkedin.com/in/x", "https://linkedin.com.evil.com/in/x"]) {
+    assert.match(render(page, { lookalike_1_contact_photo: "http://x.co/a.jpg", lookalike_1_contact_linkedin: bad }), /<img src=""><a href="">in<\/a>/);
+  }
+});
