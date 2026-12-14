@@ -115,3 +115,8 @@ def test_contact_rows_follow_the_kept_lookalikes_only() -> None:
         "lookalike_1_contact_linkedin": "https://www.linkedin.com/in/c",
     }
     assert all(r["source_urls"] == ["https://www.apollo.io"] for r in rows)
+
+
+def test_apollo_http_linkedin_urls_are_upgraded_to_https() -> None:
+    contact = _contact_from_person({**PERSON, "linkedin_url": "http://www.linkedin.com/in/spairet"}, "acme.fr")
+    assert contact is not None and contact.linkedin == "https://www.linkedin.com/in/spairet"

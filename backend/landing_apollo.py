@@ -101,7 +101,8 @@ def _contact_from_person(person: dict[str, Any], expected_host: str) -> Contact 
     if not name or not title:
         return None
     photo = person.get("photo_url") or ""
-    linkedin = person.get("linkedin_url") or ""
+    # Apollo returns LinkedIn profiles as http://: upgrade to https, which LinkedIn serves.
+    linkedin = re.sub(r"^http://", "https://", person.get("linkedin_url") or "", flags=re.I)
     return Contact(
         name=name[:60],
         title=title[:80],
