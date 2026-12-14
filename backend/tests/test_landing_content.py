@@ -217,3 +217,12 @@ def test_design_tokens_rank_fonts_colors_and_radii() -> None:
     assert "Colors, most used first: #f7f2e9, #2c5e5a" in out
     assert "Corner radii: 16px, .5rem" in out
     assert parse_design_tokens("p{margin:0}") == ""
+
+
+def test_og_image_is_found_whatever_the_attribute_order() -> None:
+    from landing_content import image_candidates
+
+    webflow = '<meta content="https://cdn.co/og-home.png" property="og:image"/><img src="https://cdn.co/Logo-x.svg">'
+    assert image_candidates(webflow, "https://acme.com/") == ["https://cdn.co/og-home.png"]
+    assert image_candidates("<meta property='og:image' content='/og.jpg'>", "https://acme.com/") == ["https://acme.com/og.jpg"]
+    assert image_candidates('<meta content="https://cdn.co/a.png" name="twitter:image">', "https://acme.com/") == []

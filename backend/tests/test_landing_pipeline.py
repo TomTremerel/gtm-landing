@@ -71,10 +71,11 @@ async def test_retouch_adds_a_template_version_and_keeps_the_job_ready(monkeypat
     await store.create_job(domain="acme.fr")
     await store.save_template(JOB_ID, html=valid_html(), model="m", validation_errors=[])
     retouched = valid_html().replace("<body>", '<body class="rounded">')
-    pipeline = _pipeline(store, FakeLLM(retouched), monkeypatch)
+    pipeline = _pipeline(store, FakeLLM(retouched, comments=["Coins arrondis."]), monkeypatch)
     await pipeline.retouch(JOB_ID, "rounder corners")
 
     assert [t["version"] for t in store.templates] == [1, 2] and store.templates[-1]["html"] == retouched
+    assert store.content["agent_note"]["value"] == "Coins arrondis."
     assert store.jobs[JOB_ID]["status"] == "ready" and store.jobs[JOB_ID]["error"] is None
 
 
@@ -143,3 +144,26 @@ async def test_without_an_apollo_key_the_researcher_gets_no_tool_and_no_contact_
     await pipeline.run(job_id, request)
     assert given == [None] and store.jobs[job_id]["status"] == "ready"
     assert not any("contact" in slot for slot in store.content)
+
+
+async def test_a_retouch_that_changes_nothing_adds_no_version_and_says_why(monkeypatch: pytest.MonkeyPatch) -> None:
+    store = FakeStore()
+    await store.create_job(domain="acme.fr")
+    await store.save_template(JOB_ID, html=valid_html(), model="m", validation_errors=[])
+    pipeline = _pipeline(store, FakeLLM(valid_html(), comments=["Aucune image n'est disponible pour cette page."]), monkeypatch)
+    await pipeline.retouch(JOB_ID, "ajoute des images")
+
+    assert len(store.templates) == 1 and store.jobs[JOB_ID]["status"] == "ready"
+    note = store.content["agent_note"]["value"]
+    assert note.startswith("Aucune modification") and "Aucune image n'est disponible" in note
+
+
+async def test_the_agent_is_told_only_the_filled_image_slots_are_available(monkeypatch: pytest.MonkeyPatch) -> None:
+    store = FakeStore()
+    await store.create_job(domain="acme.fr")
+    await store.save_template(JOB_ID, html=valid_html(), model="m", validation_errors=[])
+    await store.set_content_value(JOB_ID, "image_1_url", "https://a.co/i.jpg")
+    llm = FakeLLM(valid_html())
+    await _pipeline(store, llm, monkeypatch).retouch(JOB_ID, "x" * 5)
+    prompt = llm.calls[0][-1]["content"]
+    assert "{{image_1_url}}: has an image" in prompt and "{{image_2_url}}: EMPTY for this page" in prompt

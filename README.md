@@ -84,7 +84,11 @@ With `APOLLO_API_KEY` set, the researcher gets a `find_best_contact` tool (`back
 
 ### Original vs generated (admin)
 
-The admin has a "Comparaison" card per page: the company's real site and the generated page side by side. A site that forbids framing (`X-Frame-Options`, `frame-ancestors`) is detected server-side; the admin then offers a screenshot of it on demand (one ScreenshotOne credit, never automatic).
+The admin has a "Comparaison" card per page with two **captures**: the company's real site and the generated page, side by side (no iframe: many sites forbid being framed, e.g. `X-Frame-Options: SAMEORIGIN`). A capture costs one ScreenshotOne credit, so it is taken once and kept in a private Supabase Storage bucket (`lp-captures`, created on first use): opening a page again costs nothing, and "Actualiser" takes a new one. The original is shared by every page of the same domain.
+
+### Retouch agent
+
+`POST /api/landing/{id}/retouch` returns at once and the agent answers in a comment shown in the admin ("Réponse de l'agent"): what it changed, and what it could not do and why. It is told which image slots are filled and cannot search for other images. If it changes nothing, no new template version is created. The comment is stored as a `lp_content` row (`agent_note`), so no schema change is needed.
 
 ### Deploying the API (Railway)
 

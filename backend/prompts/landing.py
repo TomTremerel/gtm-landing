@@ -297,9 +297,18 @@ The page is written in French. Use <html lang="fr">. Wherever this brief names a
     ]
 
 
-def build_retouch_messages(html: str, instruction: str) -> list[ChatCompletionMessageParam]:
+IMAGE_SLOTS = ("logo_url", "image_1_url", "image_2_url")
+
+
+def build_retouch_messages(
+    html: str, instruction: str, available_images: dict[str, bool] | None = None
+) -> list[ChatCompletionMessageParam]:
     """Ask for a modified version of an existing template. The validator stays the safety net."""
     slots = ", ".join(placeholder(slot) for slot in ALL_SLOTS_ORDERED)
+    images = "\n".join(
+        f"  - {placeholder(slot)}: {'has an image' if (available_images or {}).get(slot) else 'EMPTY for this page'}"
+        for slot in IMAGE_SLOTS
+    )
     user_prompt = f"""
 Here is an HTML + Tailwind landing page template with placeholders. Apply this change request and return the COMPLETE modified HTML:
 
@@ -312,6 +321,12 @@ Rules, all mandatory:
 - Keep every placeholder ({slots}) present at least once, and add no other placeholder. Placeholders only in text content and href, plus the three allowed <img src> (logo_url, image_1_url, image_2_url).
 - Keep the data-if attributes, the section ids (icp, persona, customers, competitors, lookalikes) and the fixed texts. Do not add visible text of your own.
 - Keep the page responsive.
+
+Images. You cannot search for, fetch, upload or link any other image: the only images this page can show are filled in at render time into these slots:
+{images}
+An empty slot hides every block marked with its data-if. So when the request needs an image that is not available, do NOT add frames for it: leave the HTML as it is for that part and say so in the comment.
+
+Comment. Always fill the `comment` field of create_file: one to three short sentences, in the language of the change request, saying what you changed and anything you could not do and why. If you changed nothing, return the HTML unchanged and explain.
 
 <current_html>
 {html}

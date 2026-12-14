@@ -20,6 +20,7 @@ class FakeStore:
         self.templates: list[dict[str, Any]] = []
         self.content: dict[str, dict[str, Any]] = {}
         self.statuses: list[str] = []
+        self.captures: dict[str, bytes] = {}
 
     async def create_job(self, **fields: Any) -> str:
         self.jobs[JOB_ID] = {"id": JOB_ID, "status": "pending", "error": None, **fields}
@@ -54,6 +55,15 @@ class FakeStore:
     async def get_current_template(self, job_id: str) -> dict[str, Any] | None:
         return self.templates[-1] if self.templates else None
 
+    async def set_agent_note(self, job_id: str, note: str) -> None:
+        self.content["agent_note"] = {"slot": "agent_note", "value": note}
+
+    async def get_capture(self, path: str) -> tuple[bytes, str | None] | None:
+        return (self.captures[path], None) if path in self.captures else None
+
+    async def put_capture(self, path: str, image: bytes) -> None:
+        self.captures[path] = image
+
     async def fail_stale_jobs(self, older_than_minutes: int = 30) -> None:
         return None
 
@@ -61,15 +71,16 @@ class FakeStore:
 class FakeLLM:
     """Answers every call with a create_file tool call carrying the next queued HTML."""
 
-    def __init__(self, *htmls: str) -> None:
+    def __init__(self, *htmls: str, comments: list[str] | None = None) -> None:
         self.htmls = list(htmls)
+        self.comments = list(comments or [])
         self.calls: list[list[Any]] = []
         self.chat = SimpleNamespace(completions=SimpleNamespace(create=self._create))
 
     async def _create(self, *, messages: list[Any], **_: Any) -> Any:
         self.calls.append(messages)
         html = self.htmls.pop(0)
-        call = SimpleNamespace(function=SimpleNamespace(arguments=json.dumps({"path": "index.html", "content": html})))
+        call = SimpleNamespace(function=SimpleNamespace(arguments=json.dumps({"path": "index.html", "content": html, "comment": self.comments.pop(0) if self.comments else ""})))
         chunk = SimpleNamespace(choices=[SimpleNamespace(delta=SimpleNamespace(tool_calls=[call]))])
 
         async def stream() -> Any:

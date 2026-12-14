@@ -258,13 +258,15 @@ async def find_logo(domain: str, pages: dict[str, str]) -> str | None:
 
 MIN_IMAGE_BYTES = 40_000
 _IMG_SRC_RE = re.compile(r"""<img\b[^>]*?\b(?:src|data-src)=(?:"([^"]+)"|'([^']+)')""", re.I)
-_OG_IMAGE_RE = re.compile(r"""<meta\b[^>]*property=["']og:image["'][^>]*content=["']([^"']+)["']""", re.I)
+_META_TAG_RE = re.compile(r"<meta\b[^>]*>", re.I)
 _NOT_A_PHOTO_RE = re.compile(r"logo|icon|favicon|sprite|avatar|badge|payment|flag", re.I)
 
 
 def image_candidates(home_html: str, base_url: str) -> list[str]:
     """Raster image URLs in page order, without logos and icons; the og:image comes last as a fallback."""
-    found = [m[1] or m[2] for m in _IMG_SRC_RE.finditer(home_html)] + _OG_IMAGE_RE.findall(home_html)
+    # Webflow writes content= before property=, so read the attributes instead of relying on their order.
+    og_images = [_attr(tag, "content") for tag in _META_TAG_RE.findall(home_html) if _attr(tag, "property").lower() == "og:image"]
+    found = [m[1] or m[2] for m in _IMG_SRC_RE.finditer(home_html)] + og_images
     urls = (urljoin(base_url, html_lib.unescape(src.strip())) for src in found if not src.startswith("data:"))
     return list(
         dict.fromkeys(

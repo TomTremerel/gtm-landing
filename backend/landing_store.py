@@ -12,6 +12,9 @@ from typing import Any
 import httpx
 
 _UUID_RE = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", re.I)
+AGENT_NOTE_SLOT = "agent_note"
+CAPTURE_BUCKET = "lp-captures"
+_CAPTURE_PATH_RE = re.compile(r"^(original/[a-z0-9.-]{3,253}|generated/[0-9a-f-]{36})\.jpg$")
 JOB_STATUSES = ("pending", "capturing", "coding", "researching", "ready", "failed")
 
 
@@ -28,6 +31,12 @@ def _uuid(job_id: str) -> str:
 
 class LandingStore:
     def __init__(self, url: str, service_key: str, transport: httpx.AsyncBaseTransport | None = None):
+        self._storage = httpx.AsyncClient(
+            base_url=f"{url.rstrip('/')}/storage/v1",
+            headers={"apikey": service_key, "Authorization": f"Bearer {service_key}"},
+            timeout=60,
+            transport=transport,
+        )
         self._client = httpx.AsyncClient(
             base_url=f"{url.rstrip('/')}/rest/v1",
             headers={"apikey": service_key, "Authorization": f"Bearer {service_key}"},
@@ -41,6 +50,7 @@ class LandingStore:
 
     async def aclose(self) -> None:
         await self._client.aclose()
+        await self._storage.aclose()
 
     async def _request(self, method: str, path: str, **kwargs: Any) -> Any:
         response = await self._client.request(method, path, **kwargs)
@@ -171,6 +181,10 @@ class LandingStore:
             },
         )
 
+    async def set_agent_note(self, job_id: str, note: str) -> None:
+        """The retouch agent's last comment, kept as a content row: no schema change, and the renderer ignores it."""
+        await self.set_content_value(job_id, AGENT_NOTE_SLOT, note[:600])
+
     async def fail_stale_jobs(self, older_than_minutes: int = 30) -> None:
         """Jobs run inside the web process: after a restart, the ones left in progress will never finish."""
         cutoff = (datetime.now(timezone.utc) - timedelta(minutes=older_than_minutes)).isoformat()
@@ -179,3 +193,34 @@ class LandingStore:
             f"/lp_jobs?status=in.(pending,capturing,coding,researching)&updated_at=lt.{cutoff.replace('+', '%2B')}",
             json={"status": "failed", "error": "interrupted by a restart"},
         )
+
+    # --- capture cache (Supabase Storage, private bucket): a ScreenshotOne credit is paid once, not per view ---
+
+    async def get_capture(self, path: str) -> tuple[bytes, str | None] | None:
+        """A cached capture and its last-modified date, or None when there is none."""
+        if not _CAPTURE_PATH_RE.match(path):
+            raise ValueError(f"bad capture path: {path!r}")
+        response = await self._storage.get(f"/object/{CAPTURE_BUCKET}/{path}")
+        if response.status_code in (400, 404):  # Storage answers 400 for a missing object or bucket
+            return None
+        if response.is_error:
+            raise StoreError(f"GET storage {path} -> {response.status_code}: {response.text[:200]}")
+        return response.content, response.headers.get("last-modified")
+
+    async def put_capture(self, path: str, image: bytes) -> None:
+        if not _CAPTURE_PATH_RE.match(path):
+            raise ValueError(f"bad capture path: {path!r}")
+        for attempt in range(2):
+            response = await self._storage.post(
+                f"/object/{CAPTURE_BUCKET}/{path}",
+                content=image,
+                headers={"Content-Type": "image/jpeg", "x-upsert": "true"},
+            )
+            if not response.is_error:
+                return
+            if attempt == 0 and response.status_code in (400, 404) and "bucket" in response.text.lower():
+                created = await self._storage.post("/bucket", json={"id": CAPTURE_BUCKET, "name": CAPTURE_BUCKET, "public": False})
+                if created.is_error and "exists" not in created.text.lower():
+                    raise StoreError(f"cannot create storage bucket -> {created.status_code}: {created.text[:200]}")
+                continue
+            raise StoreError(f"POST storage {path} -> {response.status_code}: {response.text[:200]}")

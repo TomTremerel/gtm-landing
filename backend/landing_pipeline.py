@@ -28,6 +28,7 @@ from landing_research import run_research
 from landing_snapshot import snapshot_outline
 from landing_store import LandingStore
 from landing_template import capture_slices, generate_template, retouch_template
+from prompts.landing import IMAGE_SLOTS
 
 logger = logging.getLogger("landing")
 STYLES = ("screenshot", "outline")
@@ -180,17 +181,28 @@ class Pipeline:
         await self.store.set_status(job_id, "ready")
 
     async def retouch(self, job_id: str, instruction: str) -> None:
-        """New template version from the current one. On failure the page keeps serving the previous version."""
+        """New template version from the current one, plus the agent's comment for the admin.
+
+        On failure, or when the agent changes nothing, the page keeps serving the previous version.
+        """
         try:
             async with self._slots:
                 current = await self.store.get_current_template(job_id)
                 if current is None:
                     raise ValueError("this job has no template to retouch")
                 await self.store.set_status(job_id, "coding")
-                html = await retouch_template(self.llm, self.settings.template_model, current["html"], instruction)
-                await self.store.save_template(
-                    job_id, html=html, model=self.settings.template_model, validation_errors=[]
+                filled = {row["slot"] for row in await self.store.get_content(job_id) if row.get("value")}
+                available = {slot: slot in filled for slot in IMAGE_SLOTS}
+                html, comment = await retouch_template(
+                    self.llm, self.settings.template_model, current["html"], instruction, available
                 )
+                if html.strip() != current["html"].strip():
+                    await self.store.save_template(
+                        job_id, html=html, model=self.settings.template_model, validation_errors=[]
+                    )
+                else:
+                    comment = f"Aucune modification n'a été faite. {comment}".strip()
+                await self.store.set_agent_note(job_id, comment or "L'agent n'a pas laissé de commentaire.")
                 await self.store.set_status(job_id, "ready")
         except Exception as error:
             logger.exception("retouch %s failed", job_id)

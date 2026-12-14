@@ -62,7 +62,7 @@ def create_app(pipeline: Pipeline | None = None) -> FastAPI:
         if request.url.path.startswith("/admin"):
             response.headers["Content-Security-Policy"] = (
                 "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; "
-                "img-src https: data: blob:; frame-src https:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+                "img-src https: data: blob:; frame-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
             )
             response.headers["X-Robots-Tag"] = "noindex, nofollow"
             response.headers["Cache-Control"] = "no-store"

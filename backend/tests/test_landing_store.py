@@ -115,3 +115,34 @@ async def test_stale_jobs_are_failed_with_a_cutoff_in_the_url() -> None:
     await store.fail_stale_jobs(30)
     url = str(seen[0].url)
     assert "status=in.(pending,capturing,coding,researching)" in url and "updated_at=lt." in url and "+" not in url.split("updated_at=")[1]
+
+
+@pytest.mark.asyncio
+async def test_captures_go_through_storage_and_a_missing_bucket_is_created_once() -> None:
+    seen: list[tuple[str, str]] = []
+    state = {"bucket": False}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append((request.method, request.url.path))
+        if request.url.path == "/storage/v1/bucket":
+            state["bucket"] = True
+            return httpx.Response(200, json={"name": "lp-captures"})
+        if request.method == "POST":
+            return httpx.Response(200, json={}) if state["bucket"] else httpx.Response(404, json={"error": "Bucket not found"})
+        return httpx.Response(200, content=b"img", headers={"last-modified": "Mon, 14 Dec 2026 21:00:00 GMT"}) if state["bucket"] else httpx.Response(400, json={"error": "Bucket not found"})
+
+    store = LandingStore("https://p.supabase.co", "key", transport=httpx.MockTransport(handler))
+    assert await store.get_capture("original/acme.fr.jpg") is None  # nothing cached yet (Storage answers 400)
+    await store.put_capture("original/acme.fr.jpg", b"img")
+    assert [m for m, _ in seen].count("POST") == 3 and ("POST", "/storage/v1/bucket") in seen
+    assert await store.get_capture("original/acme.fr.jpg") == (b"img", "Mon, 14 Dec 2026 21:00:00 GMT")
+
+
+@pytest.mark.asyncio
+async def test_capture_paths_are_whitelisted() -> None:
+    store = _store(lambda r: httpx.Response(200))
+    for bad in ("../x.jpg", "original/a b.jpg", "other/acme.fr.jpg", "original/acme.fr.png", "generated/not-a-uuid.jpg"):
+        with pytest.raises(ValueError):
+            await store.get_capture(bad)
+        with pytest.raises(ValueError):
+            await store.put_capture(bad, b"x")

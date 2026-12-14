@@ -24,7 +24,11 @@ CREATE_FILE_TOOL: Any = {
         "description": "Create the single HTML file. Call exactly once with the full HTML.",
         "parameters": {
             "type": "object",
-            "properties": {"path": {"type": "string"}, "content": {"type": "string"}},
+            "properties": {
+                "path": {"type": "string"},
+                "content": {"type": "string"},
+                "comment": {"type": "string", "description": "One to three short sentences for the admin: what was done, what could not be."},
+            },
             "required": ["path", "content"],
         },
     },
@@ -52,13 +56,13 @@ def slice_to_data_urls(image_bytes: bytes) -> list[str]:
     return urls
 
 
-async def capture_bytes(
-    domain: str, access_key: str, *, quality: str = "85", transport: httpx.AsyncBaseTransport | None = None
+async def capture_url_bytes(
+    url: str, access_key: str, *, quality: str = "85", transport: httpx.AsyncBaseTransport | None = None
 ) -> bytes:
-    """Full-page JPEG of the site from ScreenshotOne (one capture credit per call)."""
+    """Full-page JPEG of a page from ScreenshotOne (one capture credit per call)."""
     params = {
         "access_key": access_key,
-        "url": f"https://{domain}",
+        "url": url,
         "full_page": "true",
         "viewport_width": "1440",
         "viewport_height": "900",
@@ -72,18 +76,24 @@ async def capture_bytes(
         response = await client.get("https://api.screenshotone.com/take", params=params)
     if response.status_code != 200:
         raise CaptureError(
-            f"capture of {domain} failed ({response.status_code}); the site may block bots, "
+            f"capture of {url.removeprefix('https://')} failed ({response.status_code}); the site may block bots, "
             "send a screenshot with the request instead"
         )
     return response.content
+
+
+async def capture_bytes(
+    domain: str, access_key: str, *, quality: str = "85", transport: httpx.AsyncBaseTransport | None = None
+) -> bytes:
+    return await capture_url_bytes(f"https://{domain}", access_key, quality=quality, transport=transport)
 
 
 async def capture_slices(domain: str, access_key: str, transport: httpx.AsyncBaseTransport | None = None) -> list[str]:
     return slice_to_data_urls(await capture_bytes(domain, access_key, transport=transport))
 
 
-async def call_create_file(client: Any, model: str, messages: list[Any]) -> str:
-    """One streamed model call that must answer with a create_file tool call; returns the HTML."""
+async def call_create_file(client: Any, model: str, messages: list[Any]) -> tuple[str, str]:
+    """One streamed model call that must answer with a create_file tool call; returns the HTML and its comment."""
     # Sonnet refuses a forced tool_choice, so it is left on "auto".
     stream = await client.chat.completions.create(
         model=model,
@@ -100,19 +110,20 @@ async def call_create_file(client: Any, model: str, messages: list[Any]) -> str:
                 if call.function and call.function.arguments:
                     arguments += call.function.arguments
     try:
-        return json.loads(arguments)["content"]
+        data = json.loads(arguments)
+        return data["content"], str(data.get("comment") or "").strip()[:600]
     except (ValueError, KeyError, TypeError) as error:
         raise TemplateError(f"the model returned no usable file ({len(arguments)} characters)") from error
 
 
-async def generate_valid_html(client: Any, model: str, messages: list[Any], attempts: int = 2) -> str:
-    """Call the model, validate, and give it one chance to fix the listed problems."""
+async def generate_valid_html(client: Any, model: str, messages: list[Any], attempts: int = 2) -> tuple[str, str]:
+    """Call the model, validate, and give it one chance to fix the listed problems. Returns HTML and comment."""
     errors: list[str] = []
     for _ in range(attempts):
-        html = await call_create_file(client, model, messages)
+        html, comment = await call_create_file(client, model, messages)
         errors = validate_landing_html(html)
         if not errors:
-            return html
+            return html, comment
         messages = [
             *messages,
             {"role": "assistant", "content": html},
@@ -135,8 +146,11 @@ async def generate_template(
     page_outline: str = "",
 ) -> str:
     messages = build_landing_prompt_messages(images, language, design_tokens, page_outline)
-    return await generate_valid_html(client, model, messages)
+    return (await generate_valid_html(client, model, messages))[0]
 
 
-async def retouch_template(client: Any, model: str, html: str, instruction: str) -> str:
-    return await generate_valid_html(client, model, build_retouch_messages(html, instruction))
+async def retouch_template(
+    client: Any, model: str, html: str, instruction: str, available_images: dict[str, bool] | None = None
+) -> tuple[str, str]:
+    """The modified HTML and the agent's comment on what it did or could not do."""
+    return await generate_valid_html(client, model, build_retouch_messages(html, instruction, available_images))

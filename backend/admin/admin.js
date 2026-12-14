@@ -12,9 +12,9 @@ const MAX_SCREENSHOT_BYTES = 8 * 1024 * 1024;
 const app = document.getElementById("app");
 const logoutButton = document.getElementById("logout");
 const state = {
-  meta: null, jobs: [], selected: null, detail: null, timer: null, previewStamp: Date.now(),
+  meta: null, jobs: [], selected: null, detail: null, timer: null,
   view: "split", // comparison layout: split | generated | original
-  originals: new Map(), // per job, the company's own site: { info, error, shotUrl, shotBusy, shotError, showShot }
+  captures: new Map(), // per job and side ("original" | "generated"): { url (blob), busy, error, takenAt }
 };
 const VIEWS = [["split", "Côte à côte"], ["generated", "Généré"], ["original", "Original"]];
 
@@ -170,7 +170,6 @@ async function refreshList() {
 
 async function select(jobId) {
   state.selected = jobId;
-  state.previewStamp = Date.now();
   renderList();
   await refreshDetail();
   document.getElementById("detail").scrollIntoView({ behavior: "smooth", block: "start" });
@@ -180,103 +179,75 @@ async function refreshDetail() {
   if (!state.selected) return;
   const editing = document.activeElement?.closest?.("#detail .slot, #detail .retouch");
   const next = await api("GET", `/${state.selected}`);
-  const readyNow = state.detail?.id === next.id && state.detail.status !== "ready" && next.status === "ready";
-  const versionChanged = state.detail?.id === next.id && state.detail.template?.version !== next.template?.version;
-  if (readyNow || versionChanged) state.previewStamp = Date.now();
-  const changed = JSON.stringify(next) !== JSON.stringify(state.detail) || readyNow || versionChanged;
+  const changed = JSON.stringify(next) !== JSON.stringify(state.detail);
   state.detail = next;
-  // Rebuilding the panel reloads the preview and drops what is being typed: only do it when the data changed,
-  // and never while the admin is typing in it.
+  // Rebuilding the panel drops what is being typed: only do it when the data changed, and never while typing.
   if (changed && !editing) renderDetail();
 }
 
-// ---------- comparison with the company's own site ----------
+// ---------- comparison: captures of the company's own site and of the generated page ----------
 
-function clearOriginals() {
-  for (const entry of state.originals.values()) if (entry.shotUrl) URL.revokeObjectURL(entry.shotUrl);
-  state.originals.clear();
+const SIDES = [["original", "Original"], ["generated", "Généré"]];
+
+function clearCaptures() {
+  for (const entry of state.captures.values()) if (entry.url) URL.revokeObjectURL(entry.url);
+  state.captures.clear();
 }
 
-// Only this pane is rebuilt when the original loads or the screenshot arrives: the generated iframe is never touched.
-function paintOriginal() {
-  const body = document.getElementById("original-body");
-  const original = state.originals.get(state.selected);
-  if (!body || !original) return;
-  const { info, error, shotUrl, shotBusy, shotError, showShot } = original;
+const captureKey = (jobId, side) => `${jobId}/${side}`;
 
-  const captureButton = (label) => h("button", { type: "button", class: "secondary", disabled: shotBusy, onclick: () => captureOriginal(original) }, shotBusy ? "Capture en cours…" : label);
-  const shotMessage = shotError ? h("p", { class: "err" }, shotError) : "";
-
-  if (!info && !error) { body.replaceChildren(h("p", { class: "muted" }, "Vérification du site original…")); return; }
-  if (showShot && shotUrl) {
+// Only the pane of this capture is rebuilt when it arrives: the rest of the detail panel is left alone.
+function paintCapture(jobId, side) {
+  const body = document.getElementById(`capture-${side}`);
+  const entry = state.captures.get(captureKey(jobId, side));
+  if (!body || !entry || state.selected !== jobId) return;
+  const refresh = h("button", { type: "button", class: "secondary", disabled: entry.busy, onclick: () => loadCapture(jobId, side, true) },
+    entry.busy ? "Capture en cours…" : entry.url ? "Actualiser (1 crédit ScreenshotOne)" : "Réessayer");
+  if (entry.url) {
     body.replaceChildren(
-      h("img", { class: "shot", src: shotUrl, alt: `Capture de ${state.detail?.domain ?? ""}` }),
-      info?.embeddable ? h("p", {}, h("button", { type: "button", class: "secondary", onclick: () => { original.showShot = false; paintOriginal(); } }, "Voir le site en direct")) : "",
+      h("div", { class: "row capture-bar" }, refresh, entry.takenAt ? h("span", { class: "muted" }, `capturée le ${formatDate(entry.takenAt)}`) : ""),
+      h("img", { class: "shot", src: entry.url, alt: `Capture ${side === "original" ? "de" : "de la page générée pour"} ${state.detail?.domain ?? ""}` }),
     );
-    return;
+  } else if (entry.error) {
+    body.replaceChildren(h("p", { class: "err" }, entry.error), h("div", { class: "row" }, refresh));
+  } else {
+    body.replaceChildren(h("p", { class: "muted" }, "Capture en cours… (10 à 40 secondes la première fois)"));
   }
-  if (info?.embeddable) {
-    body.replaceChildren(
-      h("iframe", { src: info.url, title: `Site original ${state.detail?.domain ?? ""}`, referrerpolicy: "no-referrer", sandbox: "allow-scripts allow-same-origin allow-forms allow-popups" }),
-      h("div", { class: "row" },
-        shotUrl ? h("button", { type: "button", class: "secondary", onclick: () => { original.showShot = true; paintOriginal(); } }, "Voir en capture") : captureButton("Voir en capture (1 crédit ScreenshotOne)"),
-        h("span", { class: "muted" }, "Un site qui s'affiche mal ici peut être vu en capture."),
-      ),
-      shotMessage,
-    );
-    return;
-  }
-  body.replaceChildren(
-    h("p", { class: "muted" }, error ?? info.reason ?? "Le site ne peut pas être affiché ici."),
-    error ? "" : h("div", { class: "row" }, captureButton("Générer une capture (1 crédit ScreenshotOne)")),
-    shotMessage,
-  );
 }
 
-async function loadOriginal() {
-  const jobId = state.selected;
-  const known = state.originals.get(jobId);
-  if (known && !known.error) { paintOriginal(); return; } // checked once per job; a failed check is retried
-  const mine = { info: null, error: null, shotUrl: null, shotBusy: false, shotError: null, showShot: false };
-  state.originals.set(jobId, mine);
-  paintOriginal();
+// The endpoint needs the admin key header, which an <img src> cannot send: fetch it and show a blob URL.
+// The server keeps each capture, so opening a page again costs no ScreenshotOne credit.
+async function loadCapture(jobId, side, refresh = false) {
+  const key = captureKey(jobId, side);
+  const known = state.captures.get(key);
+  if (known?.busy || (known?.url && !refresh)) { paintCapture(jobId, side); return; }
+  const entry = known ?? { url: null, busy: false, error: null, takenAt: null };
+  entry.busy = true;
+  entry.error = null;
+  state.captures.set(key, entry);
+  paintCapture(jobId, side);
   try {
-    mine.info = await api("GET", `/${jobId}/original`);
-  } catch (error) {
-    if (error.message === "auth") return;
-    mine.error = error.message;
-  }
-  paintOriginal();
-}
-
-// Costs one ScreenshotOne capture, so it only runs on a click. The endpoint needs the admin key header,
-// which an <img src> cannot send: fetch it and show the bytes from a blob URL. The result stays cached
-// with the job so that a paid capture survives switching to another page and back.
-async function captureOriginal(mine) {
-  if (mine.shotBusy) return;
-  const jobId = state.selected;
-  mine.shotBusy = true;
-  mine.shotError = null;
-  paintOriginal();
-  try {
-    const response = await fetch(`/api/landing/${jobId}/original.jpg`, { headers: { "X-Admin-Key": getKey() ?? "" } });
+    const response = await fetch(`/api/landing/${jobId}/capture/${side}${refresh ? "?refresh=true" : ""}`, { headers: { "X-Admin-Key": getKey() ?? "" } });
     if (!response.ok) {
       const data = await response.json().catch(() => ({}));
       throw new Error(typeof data.detail === "string" && data.detail ? data.detail : `Erreur ${response.status}`);
     }
     const url = URL.createObjectURL(await response.blob());
-    if (mine.shotUrl) URL.revokeObjectURL(mine.shotUrl);
-    mine.shotUrl = url;
-    mine.showShot = true;
+    if (entry.url) URL.revokeObjectURL(entry.url);
+    entry.url = url;
+    entry.takenAt = response.headers.get("X-Captured-At") || new Date().toISOString();
   } catch (error) {
-    mine.shotError = error.message || "Capture impossible.";
+    entry.error = error.message || "Capture impossible.";
   }
-  mine.shotBusy = false;
-  paintOriginal();
+  entry.busy = false;
+  paintCapture(jobId, side);
 }
 
-function renderComparison(job, ready, url) {
-  const pane = (name, label, ...content) => h("div", { class: `pane pane-${name}` }, h("div", { class: "pane-label" }, label), ...content);
+function renderComparison(job, ready) {
+  const pane = (side, label) => h("div", { class: `pane pane-${side}` },
+    h("div", { class: "pane-label" }, label),
+    h("div", { id: `capture-${side}`, class: "pane-body" },
+      side === "generated" && !ready ? h("p", { class: "muted" }, "Capture disponible quand la page est prête.") : ""));
   const toggles = VIEWS.map(([view, label]) => h("button", { type: "button", class: "secondary view-toggle", "data-view": view, "aria-pressed": String(state.view === view), onclick: (event) => {
     state.view = view;
     const card = event.target.closest(".compare");
@@ -290,13 +261,7 @@ function renderComparison(job, ready, url) {
       safeLink(`https://${job.domain}`, "Ouvrir l'original"),
       ready ? safeLink(job.page_url, "Ouvrir la page générée") : "",
     ),
-    h("div", { class: "panes" },
-      pane("original", `Original · ${job.domain}`, h("div", { id: "original-body", class: "pane-body" })),
-      pane("generated", "Généré",
-        h("div", { class: "pane-body" },
-          ready ? h("iframe", { src: url, title: `Aperçu ${job.domain}`, referrerpolicy: "no-referrer" }) : h("p", { class: "muted" }, "Aperçu disponible quand la page est prête."),
-          ready ? h("p", { class: "muted" }, "Pas de mise à jour ? La page est mise en cache une minute.") : "")),
-    ),
+    h("div", { class: "panes" }, pane("original", `Original · ${job.domain}`), pane("generated", "Généré")),
   );
 }
 
@@ -337,8 +302,7 @@ function renderDetail() {
       try {
         await api("PATCH", `/${job.id}/content`, { slot, value: area.value });
         status.className = "ok";
-        status.textContent = "Enregistré (la page se met à jour sous 1 minute).";
-        state.previewStamp = Date.now();
+        status.textContent = "Enregistré. La page en ligne se met à jour sous 1 minute ; « Actualiser » dans la capture générée la reprend.";
       } catch (error) {
         if (error.message !== "auth") { status.className = "err"; status.textContent = error.message; }
       } finally {
@@ -354,7 +318,6 @@ function renderDetail() {
     );
   });
 
-  const url = `${job.page_url}?v=${state.previewStamp}`;
   root.replaceChildren(
     h("div", { class: "card" },
       h("div", { class: "row" },
@@ -364,13 +327,14 @@ function renderDetail() {
       job.error ? h("p", { class: job.status === "failed" ? "err" : "muted" }, job.error) : "",
       h("p", {}, ready ? [safeLink(job.page_url, job.page_url), " ", h("button", { type: "button", class: "secondary", onclick: () => navigator.clipboard?.writeText(job.page_url) }, "Copier")] : h("span", { class: "muted" }, "La page sera accessible quand le statut sera « Prête ».")),
     ),
-    renderComparison(job, ready, url),
+    renderComparison(job, ready),
     h("div", { class: "cols" },
       h("div", { class: "card retouch" },
         h("h2", {}, "Agent de retouche"),
-        h("p", { class: "muted" }, "Décris le changement de style en français : l'agent produit une nouvelle version du template. Le contenu ne change pas. En cas d'échec, la version précédente reste en ligne."),
+        h("p", { class: "muted" }, "Décris le changement de style en français : l'agent produit une nouvelle version du template et te répond. Le contenu ne change pas, et il ne peut pas chercher d'images : il n'utilise que celles de la page (image_1_url, image_2_url, logo_url). En cas d'échec, la version précédente reste en ligne."),
         instruction,
         h("div", { class: "row" }, retouchButton, retouchMessage),
+        job.agent_note ? h("div", { class: "hint agent-note" }, h("strong", {}, "Réponse de l'agent : "), job.agent_note) : "",
       ),
       h("div", { class: "card" },
         h("h2", {}, "Contenu"),
@@ -379,7 +343,8 @@ function renderDetail() {
       ),
     ),
   );
-  loadOriginal();
+  loadCapture(job.id, "original");
+  if (ready) loadCapture(job.id, "generated");
 }
 
 // ---------- boot ----------
@@ -417,7 +382,7 @@ logoutButton.addEventListener("click", () => {
   stopPolling();
   state.selected = null;
   state.detail = null;
-  clearOriginals();
+  clearCaptures();
   renderLogin();
 });
 

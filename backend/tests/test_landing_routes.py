@@ -152,66 +152,71 @@ def _seed_job(client: TestClient) -> None:
     asyncio.run(client.store.create_job(domain="a.fr"))  # type: ignore[attr-defined]
 
 
-@pytest.mark.parametrize("suffix", ["original", "original.jpg"])
-def test_original_routes_need_the_key_and_a_known_job(client: TestClient, suffix: str) -> None:
-    assert client.get(f"/api/landing/{JOB_ID}/{suffix}").status_code == 401
-    assert client.get(f"/api/landing/{JOB_ID}/{suffix}", headers=KEY).status_code == 404
+@pytest.mark.parametrize("which", ["original", "generated"])
+def test_capture_routes_need_the_key_and_a_known_job(client: TestClient, which: str) -> None:
+    assert client.get(f"/api/landing/{JOB_ID}/capture/{which}").status_code == 401
+    assert client.get(f"/api/landing/{JOB_ID}/capture/{which}", headers=KEY).status_code == 404
 
 
-def test_original_reports_whether_the_site_can_be_framed(monkeypatch: pytest.MonkeyPatch, client: TestClient) -> None:
+def _capture_stub(monkeypatch: pytest.MonkeyPatch, fail_first: bool = False) -> list[tuple[str, str, str]]:
+    calls: list[tuple[str, str, str]] = []
+
+    async def capture(url: str, key: str, *, quality: str = "85") -> bytes:
+        calls.append((url, key, quality))
+        if fail_first and len(calls) == 1:
+            raise routes.CaptureError("blocked")
+        return b"\xff\xd8jpeg" + str(len(calls)).encode()
+
+    monkeypatch.setattr(routes, "capture_url_bytes", capture)
+    return calls
+
+
+def test_a_capture_is_taken_once_stored_and_then_served_from_the_cache(monkeypatch: pytest.MonkeyPatch, client: TestClient) -> None:
     _seed_job(client)
-    seen: list[str] = []
-
-    async def inspect(domain: str, validate_host: Any) -> dict[str, Any]:
-        seen.append(domain)
-        return {"url": f"https://{domain}", "embeddable": False, "reason": "Le site interdit"}
-
-    monkeypatch.setattr(routes, "inspect_original", inspect)
-    response = client.get(f"/api/landing/{JOB_ID}/original", headers=KEY)
-    assert response.json() == {"url": "https://a.fr", "embeddable": False, "reason": "Le site interdit"} and seen == ["a.fr"]
-
-
-async def test_the_redirect_guard_turns_http_errors_into_value_errors(monkeypatch: pytest.MonkeyPatch) -> None:
-    async def refuse(raw: str) -> str:
-        raise routes.HTTPException(422, "not public")
-
-    monkeypatch.setattr(routes, "_public_domain", refuse)
-    with pytest.raises(ValueError):
-        await routes._public_host("internal.corp")
+    calls = _capture_stub(monkeypatch)
+    first = client.get(f"/api/landing/{JOB_ID}/capture/original", headers=KEY)
+    again = client.get(f"/api/landing/{JOB_ID}/capture/original", headers=KEY)
+    assert first.status_code == 200 and first.headers["content-type"] == "image/jpeg" and first.content == again.content
+    assert len(calls) == 1 and calls[0] == ("https://a.fr", "s", "70")  # the second view cost nothing
+    assert client.store.captures["original/a.fr.jpg"] == first.content  # type: ignore[attr-defined]
+    refreshed = client.get(f"/api/landing/{JOB_ID}/capture/original?refresh=true", headers=KEY)
+    assert len(calls) == 2 and refreshed.content != first.content
 
 
-def test_screenshot_is_unavailable_without_a_key(client: TestClient) -> None:
+def test_the_generated_capture_needs_a_ready_page_and_targets_the_public_url(monkeypatch: pytest.MonkeyPatch, client: TestClient) -> None:
+    _seed_job(client)
+    calls = _capture_stub(monkeypatch)
+    assert client.get(f"/api/landing/{JOB_ID}/capture/generated", headers=KEY).status_code == 409
+    client.store.jobs[JOB_ID]["status"] = "ready"  # type: ignore[attr-defined]
+    assert client.get(f"/api/landing/{JOB_ID}/capture/generated", headers=KEY).status_code == 200
+    target = calls[0][0]
+    assert target.startswith(f"https://pages.test/{JOB_ID}?v=") and f"generated/{JOB_ID}.jpg" in client.store.captures  # type: ignore[attr-defined]
+    assert client.get(f"/api/landing/{JOB_ID}/capture/nope", headers=KEY).status_code == 404
+
+
+def test_capture_is_unavailable_without_a_key_but_a_stored_one_is_still_served(monkeypatch: pytest.MonkeyPatch, client: TestClient) -> None:
     import dataclasses
 
     _seed_job(client)
+    client.store.captures["original/a.fr.jpg"] = b"stored"  # type: ignore[attr-defined]
     pipeline = client.app.state.pipeline  # type: ignore[attr-defined]
     pipeline.settings = dataclasses.replace(pipeline.settings, screenshot_key="")
-    response = client.get(f"/api/landing/{JOB_ID}/original.jpg", headers=KEY)
+    assert client.get(f"/api/landing/{JOB_ID}/capture/original", headers=KEY).content == b"stored"
+    response = client.get(f"/api/landing/{JOB_ID}/capture/original?refresh=true", headers=KEY)
     assert response.status_code == 503 and "SCREENSHOTONE_ACCESS_KEY" in response.json()["detail"]
 
 
-def test_screenshot_failure_is_a_502_and_success_is_a_cacheable_jpeg(monkeypatch: pytest.MonkeyPatch, client: TestClient) -> None:
+def test_a_failed_capture_is_a_502_and_stores_nothing(monkeypatch: pytest.MonkeyPatch, client: TestClient) -> None:
     _seed_job(client)
-    calls: list[tuple[str, str, str]] = []
-
-    async def capture(domain: str, key: str, *, quality: str = "85") -> bytes:
-        calls.append((domain, key, quality))
-        if len(calls) == 1:
-            raise routes.CaptureError("blocked")
-        return b"\xff\xd8jpeg"
-
-    monkeypatch.setattr(routes, "capture_bytes", capture)
-    blocked = client.get(f"/api/landing/{JOB_ID}/original.jpg", headers=KEY)
-    assert blocked.status_code == 502 and blocked.json()["detail"] == "Le site bloque la capture automatique."
-    ok = client.get(f"/api/landing/{JOB_ID}/original.jpg", headers=KEY)
-    assert ok.status_code == 200 and ok.headers["content-type"] == "image/jpeg" and ok.content == b"\xff\xd8jpeg"
-    assert ok.headers["cache-control"] == "private, max-age=3600"
-    assert calls[-1] == ("a.fr", "s", "70")
+    _capture_stub(monkeypatch, fail_first=True)
+    blocked = client.get(f"/api/landing/{JOB_ID}/capture/original", headers=KEY)
+    assert blocked.status_code == 502 and "bloque" in blocked.json()["detail"] and not client.store.captures  # type: ignore[attr-defined]
+    assert client.get(f"/api/landing/{JOB_ID}/capture/original", headers=KEY).status_code == 200  # a later try works
 
 
-def test_admin_csp_lets_the_screenshot_blob_show_without_opening_scripts(client: TestClient) -> None:
+def test_admin_csp_has_no_frames_at_all_and_lets_capture_blobs_show(client: TestClient) -> None:
     csp = client.get("/admin/").headers["content-security-policy"]
-    assert "img-src https: data: blob:" in csp and "frame-src https:" in csp and "'unsafe-inline'" not in csp
+    assert "img-src https: data: blob:" in csp and "frame-src 'none'" in csp and "'unsafe-inline'" not in csp
 
 
 def test_contact_fields_are_editable_with_their_own_limits(client: TestClient) -> None:
@@ -223,3 +228,18 @@ def test_contact_fields_are_editable_with_their_own_limits(client: TestClient) -
     assert client.patch(url, headers=KEY, json={"slot": "lookalike_2_contact_name", "value": "x" * 61}).status_code == 422
     limits = {s["slot"]: s["limit"] for s in client.get("/api/landing/meta", headers=KEY).json()["slots"]}
     assert limits["lookalike_1_contact_linkedin"] == 300 and "lookalike_6_contact_name" not in limits
+
+
+def test_the_agent_note_is_returned_apart_from_the_editable_content(client: TestClient) -> None:
+    import asyncio
+
+    store: FakeStore = client.store  # type: ignore[attr-defined]
+
+    async def seed() -> None:
+        await store.create_job(domain="a.fr")
+        await store.set_content_value(JOB_ID, "company_name", "Acme")
+        await store.set_agent_note(JOB_ID, "Je n'ai pas trouvé d'image.")
+
+    asyncio.run(seed())
+    body = client.get(f"/api/landing/{JOB_ID}", headers=KEY).json()
+    assert body["agent_note"] == "Je n'ai pas trouvé d'image." and [r["slot"] for r in body["content"]] == ["company_name"]

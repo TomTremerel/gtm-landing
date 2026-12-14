@@ -5,15 +5,16 @@ import hmac
 import ipaddress
 import os
 import re
+import time
 import socket
 from typing import Any
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Request, Response
 from pydantic import BaseModel, Field
 
-from landing_original import inspect_original
 from landing_pipeline import STYLES, JobRequest, Pipeline
-from landing_template import CaptureError, capture_bytes
+from landing_store import AGENT_NOTE_SLOT
+from landing_template import CaptureError, capture_url_bytes
 from prompts.landing import CONTACT_SLOTS, RESEARCH_SLOTS, SLOT_LIMITS
 
 _DOMAIN_RE = re.compile(r"^(?=.{4,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,24}$")
@@ -108,39 +109,47 @@ async def list_pages(pipeline: Pipeline = Depends(pipeline_of)) -> list[dict[str
 async def get_page(job_id: str, pipeline: Pipeline = Depends(pipeline_of)) -> dict[str, Any]:
     job = await _job_or_404(job_id, pipeline)
     template = await pipeline.store.get_current_template(job_id)
+    rows = await pipeline.store.get_content(job_id)
     return {
         **_with_url(job, pipeline),
         "template": {k: template[k] for k in ("version", "model", "validation_errors")} if template else None,
-        "content": await pipeline.store.get_content(job_id),
+        "agent_note": next((r["value"] for r in rows if r["slot"] == AGENT_NOTE_SLOT), None),
+        "content": [r for r in rows if r["slot"] != AGENT_NOTE_SLOT],
     }
 
 
-async def _public_host(host: str) -> None:
-    """SSRF guard for inspect_original: it expects ValueError, not an HTTP error."""
-    try:
-        await _public_domain(host)
-    except HTTPException as error:
-        raise ValueError(error.detail) from None
+@router.get("/{job_id}/capture/{which}")
+async def capture(
+    job_id: str, which: str, refresh: bool = False, pipeline: Pipeline = Depends(pipeline_of)
+) -> Response:
+    """Capture of the company's own site (`original`) or of the generated page (`generated`).
 
-
-@router.get("/{job_id}/original")
-async def original_site(job_id: str, pipeline: Pipeline = Depends(pipeline_of)) -> dict[str, Any]:
-    """Whether the company's own site may be framed in the admin comparison."""
+    A capture costs one ScreenshotOne credit, so it is stored once in Supabase Storage and served from there.
+    `refresh=true` takes a new one. Shown by the admin from a blob, because an <img> cannot send the key header.
+    """
     job = await _job_or_404(job_id, pipeline)
-    return await inspect_original(job["domain"], _public_host)
-
-
-@router.get("/{job_id}/original.jpg")
-async def original_screenshot(job_id: str, pipeline: Pipeline = Depends(pipeline_of)) -> Response:
-    """On-demand capture of the company's own site (one ScreenshotOne credit per call, hence never automatic)."""
-    job = await _job_or_404(job_id, pipeline)
-    if not pipeline.settings.screenshot_key:
-        raise HTTPException(503, "Capture indisponible : SCREENSHOTONE_ACCESS_KEY n'est pas configurée.")
-    try:
-        image = await capture_bytes(job["domain"], pipeline.settings.screenshot_key, quality="70")
-    except CaptureError:
-        raise HTTPException(502, "Le site bloque la capture automatique.") from None
-    return Response(image, media_type="image/jpeg", headers={"Cache-Control": "private, max-age=3600"})
+    if which not in ("original", "generated"):
+        raise HTTPException(404, "unknown capture")
+    if which == "generated" and job["status"] != "ready":
+        raise HTTPException(409, "La page n'est pas encore prête.")
+    path = f"original/{job['domain']}.jpg" if which == "original" else f"generated/{job_id}.jpg"
+    cached = None if refresh else await pipeline.store.get_capture(path)
+    if cached is None:
+        if not pipeline.settings.screenshot_key:
+            raise HTTPException(503, "Capture indisponible : SCREENSHOTONE_ACCESS_KEY n'est pas configurée.")
+        # The ?v= makes Netlify serve the page fresh instead of its one-minute cached copy.
+        target = f"https://{job['domain']}" if which == "original" else f"{pipeline.page_url(job_id)}?v={int(time.time())}"
+        try:
+            image = await capture_url_bytes(target, pipeline.settings.screenshot_key, quality="70")
+        except CaptureError:
+            raise HTTPException(502, "La capture a échoué (le site bloque peut-être les captures automatiques).") from None
+        await pipeline.store.put_capture(path, image)
+        cached = (image, None)
+    image, taken_at = cached
+    headers = {"Cache-Control": "private, no-cache"}
+    if taken_at:
+        headers["X-Captured-At"] = taken_at
+    return Response(image, media_type="image/jpeg", headers=headers)
 
 
 @router.patch("/{job_id}/content")
