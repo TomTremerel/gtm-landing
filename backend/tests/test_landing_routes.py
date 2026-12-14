@@ -214,9 +214,10 @@ def test_a_failed_capture_is_a_502_and_stores_nothing(monkeypatch: pytest.Monkey
     assert client.get(f"/api/landing/{JOB_ID}/capture/original", headers=KEY).status_code == 200  # a later try works
 
 
-def test_admin_csp_has_no_frames_at_all_and_lets_capture_blobs_show(client: TestClient) -> None:
+def test_admin_csp_frames_only_the_site_serving_the_pages_and_lets_capture_blobs_show(client: TestClient) -> None:
     csp = client.get("/admin/").headers["content-security-policy"]
-    assert "img-src https: data: blob:" in csp and "frame-src 'none'" in csp and "'unsafe-inline'" not in csp
+    assert "img-src https: data: blob:" in csp and "frame-src https://pages.test;" in csp and "'unsafe-inline'" not in csp
+    assert "frame-ancestors 'none'" in csp and "script-src 'self'" in csp
 
 
 def test_contact_fields_are_editable_with_their_own_limits(client: TestClient) -> None:

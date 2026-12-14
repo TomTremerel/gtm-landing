@@ -20,6 +20,7 @@ from fastapi.staticfiles import StaticFiles  # noqa: E402
 from landing_pipeline import Pipeline, Settings  # noqa: E402
 from landing_store import LandingStore, StoreError  # noqa: E402
 from pathlib import Path  # noqa: E402
+from urllib.parse import urlparse  # noqa: E402
 
 from routes import landing  # noqa: E402
 
@@ -60,9 +61,13 @@ def create_app(pipeline: Pipeline | None = None) -> FastAPI:
     async def admin_headers(request: Request, call_next: Any) -> Response:
         response = await call_next(request)
         if request.url.path.startswith("/admin"):
+            # Only the site that serves the generated pages may be framed (the live preview), nothing else.
+            pipeline = getattr(request.app.state, "pipeline", None)
+            page_site = urlparse(pipeline.settings.page_base_url) if pipeline else None
+            frame_src = f"{page_site.scheme}://{page_site.netloc}" if page_site and page_site.scheme == "https" else "'none'"
             response.headers["Content-Security-Policy"] = (
                 "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; "
-                "img-src https: data: blob:; frame-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+                f"img-src https: data: blob:; frame-src {frame_src}; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
             )
             response.headers["X-Robots-Tag"] = "noindex, nofollow"
             response.headers["Cache-Control"] = "no-store"
