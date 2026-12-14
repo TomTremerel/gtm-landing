@@ -42,3 +42,22 @@ async def test_retouch_sends_the_current_html_and_the_instruction() -> None:
     await retouch_template(llm, "m", valid_html(), "make the buttons rounder")
     prompt = llm.calls[0][-1]["content"]
     assert "make the buttons rounder" in prompt and "<current_html>" in prompt
+
+
+async def test_capture_bytes_takes_the_quality_and_capture_slices_keeps_the_default() -> None:
+    import httpx
+
+    from landing_template import CaptureError, capture_bytes, capture_slices
+
+    seen: list[httpx.URL] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request.url)
+        return httpx.Response(200, content=_jpeg(1000)) if "ok.com" in str(request.url) else httpx.Response(500)
+
+    transport = httpx.MockTransport(handler)
+    assert await capture_bytes("ok.com", "k", quality="70", transport=transport) == _jpeg(1000)
+    assert seen[0].params["image_quality"] == "70" and seen[0].params["access_key"] == "k"
+    assert len(await capture_slices("ok.com", "k", transport)) == 1 and seen[1].params["image_quality"] == "85"
+    with pytest.raises(CaptureError):
+        await capture_bytes("bad.com", "k", transport=transport)
