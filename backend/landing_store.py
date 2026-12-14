@@ -11,6 +11,8 @@ from typing import Any
 
 import httpx
 
+from landing_usage import USAGE_SLOT, append_entry, parse_log
+
 _UUID_RE = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", re.I)
 AGENT_NOTE_SLOT = "agent_note"
 CAPTURE_BUCKET = "lp-captures"
@@ -184,6 +186,18 @@ class LandingStore:
     async def set_agent_note(self, job_id: str, note: str) -> None:
         """The retouch agent's last comment, kept as a content row: no schema change, and the renderer ignores it."""
         await self.set_content_value(job_id, AGENT_NOTE_SLOT, note[:600])
+
+    async def add_usage(self, job_id: str, entry: dict[str, Any]) -> None:
+        """Append one entry to the job's usage log, a single hidden lp_content row (no schema change)."""
+        rows = await self._request(
+            "GET", f"/lp_content?job_id=eq.{_uuid(job_id)}&slot=eq.{USAGE_SLOT}&select=value&limit=1"
+        )
+        await self.set_content_value(job_id, USAGE_SLOT, append_entry(rows[0]["value"] if rows else None, entry))
+
+    async def list_usage(self) -> dict[str, list[dict[str, Any]]]:
+        """The usage entries of every job, in one query: the list view shows the cost of each page."""
+        rows = await self._request("GET", f"/lp_content?slot=eq.{USAGE_SLOT}&select=job_id,value")
+        return {row["job_id"]: parse_log(row["value"]) for row in rows}
 
     async def fail_stale_jobs(self, older_than_minutes: int = 30) -> None:
         """Jobs run inside the web process: after a restart, the ones left in progress will never finish."""

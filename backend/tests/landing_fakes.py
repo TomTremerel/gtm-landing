@@ -4,6 +4,7 @@ import json
 from types import SimpleNamespace
 from typing import Any
 
+from landing_usage import USAGE_SLOT, append_entry, parse_log
 from prompts.landing import ALL_SLOTS_ORDERED, placeholder
 
 JOB_ID = "22222222-2222-2222-2222-222222222222"
@@ -58,6 +59,14 @@ class FakeStore:
     async def set_agent_note(self, job_id: str, note: str) -> None:
         self.content["agent_note"] = {"slot": "agent_note", "value": note}
 
+    async def add_usage(self, job_id: str, entry: dict[str, Any]) -> None:
+        current = self.content.get(USAGE_SLOT, {}).get("value")
+        self.content[USAGE_SLOT] = {"slot": USAGE_SLOT, "value": append_entry(current, entry)}
+
+    async def list_usage(self) -> dict[str, list[dict[str, Any]]]:
+        row = self.content.get(USAGE_SLOT)
+        return {JOB_ID: parse_log(row["value"])} if row else {}
+
     async def get_capture(self, path: str) -> tuple[bytes, str | None] | None:
         return (self.captures[path], None) if path in self.captures else None
 
@@ -71,7 +80,8 @@ class FakeStore:
 class FakeLLM:
     """Answers every call with a create_file tool call carrying the next queued HTML."""
 
-    def __init__(self, *htmls: str, comments: list[str] | None = None) -> None:
+    def __init__(self, *htmls: str, comments: list[str] | None = None, usage: tuple[int, int, float] | None = None) -> None:
+        self.usage = usage  # (input tokens, output tokens, dollars) sent in the last chunk, like OpenRouter does
         self.htmls = list(htmls)
         self.comments = list(comments or [])
         self.calls: list[list[Any]] = []
@@ -85,6 +95,9 @@ class FakeLLM:
 
         async def stream() -> Any:
             yield chunk
+            if self.usage:
+                used = SimpleNamespace(prompt_tokens=self.usage[0], completion_tokens=self.usage[1], cost=self.usage[2])
+                yield SimpleNamespace(choices=[], usage=used)
 
         return stream()
 

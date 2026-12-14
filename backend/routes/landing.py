@@ -14,6 +14,7 @@ from pydantic import BaseModel, Field
 
 from landing_pipeline import STYLES, JobRequest, Pipeline
 from landing_store import AGENT_NOTE_SLOT
+from landing_usage import USAGE_SLOT, parse_log, summarize
 from landing_template import CaptureError, capture_url_bytes
 from prompts.landing import CONTACT_SLOTS, RESEARCH_SLOTS, SLOT_LIMITS
 
@@ -102,7 +103,11 @@ async def create_page(body: CreateRequest, pipeline: Pipeline = Depends(pipeline
 
 @router.get("")
 async def list_pages(pipeline: Pipeline = Depends(pipeline_of)) -> list[dict[str, Any]]:
-    return [_with_url(job, pipeline) for job in await pipeline.store.list_jobs()]
+    usage = await pipeline.store.list_usage()
+    return [
+        {**_with_url(job, pipeline), "usage": {k: v for k, v in summarize(usage.get(job["id"], [])).items() if k != "entries"}}
+        for job in await pipeline.store.list_jobs()
+    ]
 
 
 @router.get("/{job_id}")
@@ -114,7 +119,8 @@ async def get_page(job_id: str, pipeline: Pipeline = Depends(pipeline_of)) -> di
         **_with_url(job, pipeline),
         "template": {k: template[k] for k in ("version", "model", "validation_errors")} if template else None,
         "agent_note": next((r["value"] for r in rows if r["slot"] == AGENT_NOTE_SLOT), None),
-        "content": [r for r in rows if r["slot"] != AGENT_NOTE_SLOT],
+        "usage": summarize(parse_log(next((r["value"] for r in rows if r["slot"] == USAGE_SLOT), None))),
+        "content": [r for r in rows if r["slot"] not in (AGENT_NOTE_SLOT, USAGE_SLOT)],
     }
 
 
@@ -144,6 +150,7 @@ async def capture(
         except CaptureError:
             raise HTTPException(502, "The screenshot failed (the site may block automatic screenshots).") from None
         await pipeline.store.put_capture(path, image)
+        await pipeline.record_usage(job_id, "capture", units=1)
         cached = (image, None)
     image, taken_at = cached
     headers = {"Cache-Control": "private, no-cache"}

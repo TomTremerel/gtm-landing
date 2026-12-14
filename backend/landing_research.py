@@ -12,6 +12,8 @@ from typing import Any, Protocol
 
 import httpx
 
+from landing_usage import Usage
+
 PROMPT_PATH = Path(__file__).parent / "prompts" / "researcher.md"
 LANGUAGE_NAMES = {"fr": "French", "en": "English"}
 MAX_PAGE_TEXT = 14_000
@@ -95,9 +97,10 @@ async def run_research(
     model: str,
     max_searches: int = 30,
     contact_tool: ContactFinder | None = None,
+    usage: Usage | None = None,
     transport: httpx.AsyncBaseTransport | None = None,
-) -> tuple[dict[str, Any], float]:
-    """Run the researcher. Returns its JSON and the cost reported by OpenRouter, in dollars.
+) -> tuple[dict[str, Any], Usage]:
+    """Run the researcher. Returns its JSON and the tokens and dollar cost OpenRouter reported (web search included).
 
     The web search is an OpenRouter server tool (run by OpenRouter, invisible here). `contact_tool` is a
     function tool: when the model calls it, this loop runs it and sends the result back.
@@ -113,7 +116,8 @@ async def run_research(
     messages: list[dict[str, Any]] = list(
         build_research_messages(domain=domain, today=today, language=language, job_posting_url=job_posting_url, pages=pages)
     )
-    cost = 0.0
+    # The caller may pass its own accumulator so that the cost of a failed run is still known.
+    usage = usage if usage is not None else Usage()
     async with httpx.AsyncClient(timeout=420, transport=transport) as client:
         for _ in range(MAX_TOOL_TURNS):
             response = await client.post(
@@ -124,11 +128,11 @@ async def run_research(
             if response.is_error:
                 raise ResearchError(f"OpenRouter answered {response.status_code}: {response.text[:300]}")
             payload = response.json()
-            cost += float((payload.get("usage") or {}).get("cost") or 0)
+            usage.add(payload.get("usage"))
             message = payload["choices"][0]["message"]
             calls = message.get("tool_calls") or []
             if not calls:
-                return parse_research_json(message.get("content") or ""), cost
+                return parse_research_json(message.get("content") or ""), usage
             messages.append({"role": "assistant", "content": message.get("content") or "", "tool_calls": calls})
             for call in calls:
                 if contact_tool is not None and call["function"]["name"] == contact_tool.spec["function"]["name"]:

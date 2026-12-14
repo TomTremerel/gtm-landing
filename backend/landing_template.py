@@ -9,6 +9,7 @@ from typing import Any
 import httpx
 from PIL import Image
 
+from landing_usage import Usage
 from prompts.landing import (
     build_landing_prompt_messages,
     build_retouch_messages,
@@ -92,8 +93,14 @@ async def capture_slices(domain: str, access_key: str, transport: httpx.AsyncBas
     return slice_to_data_urls(await capture_bytes(domain, access_key, transport=transport))
 
 
-async def call_create_file(client: Any, model: str, messages: list[Any]) -> tuple[str, str]:
-    """One streamed model call that must answer with a create_file tool call; returns the HTML and its comment."""
+async def call_create_file(
+    client: Any, model: str, messages: list[Any], usage: Usage | None = None
+) -> tuple[str, str]:
+    """One streamed model call that must answer with a create_file tool call; returns the HTML and its comment.
+
+    The tokens and the dollar cost OpenRouter reports in the last chunk are added to `usage`, even when the
+    answer turns out unusable: a failed call still costs money.
+    """
     # Sonnet refuses a forced tool_choice, so it is left on "auto".
     stream = await client.chat.completions.create(
         model=model,
@@ -102,9 +109,13 @@ async def call_create_file(client: Any, model: str, messages: list[Any]) -> tupl
         tool_choice="auto",
         max_tokens=24000,
         stream=True,
+        stream_options={"include_usage": True},
+        extra_body={"usage": {"include": True}},  # makes OpenRouter add the dollar cost to the usage
     )
     arguments = ""
     async for chunk in stream:
+        if usage is not None:
+            usage.add(getattr(chunk, "usage", None))
         for choice in chunk.choices:
             for call in choice.delta.tool_calls or []:
                 if call.function and call.function.arguments:
@@ -116,11 +127,13 @@ async def call_create_file(client: Any, model: str, messages: list[Any]) -> tupl
         raise TemplateError(f"the model returned no usable file ({len(arguments)} characters)") from error
 
 
-async def generate_valid_html(client: Any, model: str, messages: list[Any], attempts: int = 2) -> tuple[str, str]:
+async def generate_valid_html(
+    client: Any, model: str, messages: list[Any], attempts: int = 2, usage: Usage | None = None
+) -> tuple[str, str]:
     """Call the model, validate, and give it one chance to fix the listed problems. Returns HTML and comment."""
     errors: list[str] = []
     for _ in range(attempts):
-        html, comment = await call_create_file(client, model, messages)
+        html, comment = await call_create_file(client, model, messages, usage)
         errors = validate_landing_html(html)
         if not errors:
             return html, comment
@@ -144,13 +157,21 @@ async def generate_template(
     language: str,
     design_tokens: str = "",
     page_outline: str = "",
+    usage: Usage | None = None,
 ) -> str:
     messages = build_landing_prompt_messages(images, language, design_tokens, page_outline)
-    return (await generate_valid_html(client, model, messages))[0]
+    return (await generate_valid_html(client, model, messages, usage=usage))[0]
 
 
 async def retouch_template(
-    client: Any, model: str, html: str, instruction: str, available_images: dict[str, bool] | None = None
+    client: Any,
+    model: str,
+    html: str,
+    instruction: str,
+    available_images: dict[str, bool] | None = None,
+    usage: Usage | None = None,
 ) -> tuple[str, str]:
     """The modified HTML and the agent's comment on what it did or could not do."""
-    return await generate_valid_html(client, model, build_retouch_messages(html, instruction, available_images))
+    return await generate_valid_html(
+        client, model, build_retouch_messages(html, instruction, available_images), usage=usage
+    )

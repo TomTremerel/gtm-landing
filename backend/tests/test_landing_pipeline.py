@@ -35,7 +35,7 @@ def _pipeline(store: FakeStore, llm: FakeLLM, monkeypatch: pytest.MonkeyPatch) -
     async def reference(request: JobRequest, pages: dict[str, str]) -> dict[str, Any]:
         return {"images": ["data:image/png;base64,AA"], "design_tokens": ""}
 
-    async def research(request: JobRequest, pages: dict[str, str], contact_tool: Any = None) -> dict[str, Any]:
+    async def research(request: JobRequest, pages: dict[str, str], contact_tool: Any = None, usage: Any = None) -> dict[str, Any]:
         return research_json()
 
     monkeypatch.setattr(pipeline, "reference_inputs", reference)
@@ -63,7 +63,7 @@ async def test_a_failure_marks_the_job_failed_with_the_reason(offline: None, mon
     await pipeline.run(job_id, request)
 
     assert store.jobs[job_id]["status"] == "failed" and "invalid template" in store.jobs[job_id]["error"]
-    assert not store.content
+    assert set(store.content) <= {"usage_log"}  # no page content, only the log of what was spent before failing
 
 
 async def test_retouch_adds_a_template_version_and_keeps_the_job_ready(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -107,7 +107,7 @@ async def test_contacts_found_by_the_tool_become_content_rows(offline: None, mon
     async def reference(request: JobRequest, pages: dict[str, str]) -> dict[str, Any]:
         return {"images": ["data:image/png;base64,AA"], "design_tokens": ""}
 
-    async def research(request: JobRequest, pages: dict[str, str], contact_tool: Any = None) -> dict[str, Any]:
+    async def research(request: JobRequest, pages: dict[str, str], contact_tool: Any = None, usage: Any = None) -> dict[str, Any]:
         assert contact_tool is not None  # a key is configured: the researcher gets the tool
         contact_tool.found = tool.found
         raw = research_json()
@@ -134,7 +134,7 @@ async def test_without_an_apollo_key_the_researcher_gets_no_tool_and_no_contact_
     async def reference(request: JobRequest, pages: dict[str, str]) -> dict[str, Any]:
         return {"images": ["data:image/png;base64,AA"], "design_tokens": ""}
 
-    async def research(request: JobRequest, pages: dict[str, str], contact_tool: Any = None) -> dict[str, Any]:
+    async def research(request: JobRequest, pages: dict[str, str], contact_tool: Any = None, usage: Any = None) -> dict[str, Any]:
         given.append(contact_tool)
         return research_json()
 

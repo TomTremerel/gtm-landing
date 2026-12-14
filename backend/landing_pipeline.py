@@ -28,6 +28,7 @@ from landing_research import run_research
 from landing_snapshot import snapshot_outline
 from landing_store import LandingStore
 from landing_template import capture_slices, generate_template, retouch_template
+from landing_usage import Usage, make_entry
 from prompts.landing import IMAGE_SLOTS
 
 logger = logging.getLogger("landing")
@@ -121,10 +122,25 @@ class Pipeline:
         )
         return {"images": images, "design_tokens": await fetch_design_tokens(request.domain, pages)}
 
+    async def record_usage(
+        self, job_id: str, step: str, model: str | None = None, usage: Usage | None = None, units: int | None = None
+    ) -> None:
+        """Log what a step cost. A logging failure must never fail the job, so it is only reported."""
+        if usage is not None and not (usage.input_tokens or usage.output_tokens or usage.cost) and not units:
+            return  # nothing was spent (the call failed before any token was billed)
+        try:
+            await self.store.add_usage(job_id, make_entry(step, model=model, usage=usage, units=units))
+        except Exception:
+            logger.exception("could not record %s usage for %s", step, job_id)
+
     async def research(
-        self, request: JobRequest, pages: dict[str, str], contact_tool: ContactTool | None = None
+        self,
+        request: JobRequest,
+        pages: dict[str, str],
+        contact_tool: ContactTool | None = None,
+        usage: Usage | None = None,
     ) -> dict[str, Any]:
-        raw, cost = await run_research(
+        raw, usage = await run_research(
             domain=request.domain,
             today=date.today(),
             language=request.language,
@@ -134,8 +150,9 @@ class Pipeline:
             base_url=self.settings.openrouter_base_url,
             model=self.settings.research_model,
             contact_tool=contact_tool,
+            usage=usage,
         )
-        logger.info("research %s cost $%.3f", request.domain, cost)
+        logger.info("research %s cost $%.3f", request.domain, usage.cost or 0)
         return raw
 
     # --- jobs ---
@@ -152,17 +169,29 @@ class Pipeline:
         await self.store.set_status(job_id, "capturing")
         pages = await fetch_employer_pages(request.domain)
         reference = await self.reference_inputs(request, pages)
+        if request.style == "screenshot" and not request.screenshot_data_url:
+            await self.record_usage(job_id, "capture", units=1)
 
         await self.store.set_status(job_id, "coding")
-        html = await generate_template(self.llm, self.settings.template_model, language=request.language, **reference)
+        usage = Usage()
+        try:
+            html = await generate_template(
+                self.llm, self.settings.template_model, language=request.language, usage=usage, **reference
+            )
+        finally:
+            await self.record_usage(job_id, "template", self.settings.template_model, usage)
         await self.store.save_template(job_id, html=html, model=self.settings.template_model, validation_errors=[])
 
         await self.store.set_status(job_id, "researching")
         apollo = ApolloClient(self.settings.apollo_key) if self.settings.apollo_key else None
         contact_tool = ContactTool(apollo) if apollo else None
+        usage = Usage()
         try:
-            raw = await self.research(request, pages, contact_tool)
+            raw = await self.research(request, pages, contact_tool, usage)
         finally:
+            await self.record_usage(job_id, "research", self.settings.research_model, usage)
+            if contact_tool:
+                await self.record_usage(job_id, "contacts", units=contact_tool.calls)
             if apollo:
                 await apollo.aclose()
         content = build_content(raw, pages, date.today())
@@ -193,9 +222,13 @@ class Pipeline:
                 await self.store.set_status(job_id, "coding")
                 filled = {row["slot"] for row in await self.store.get_content(job_id) if row.get("value")}
                 available = {slot: slot in filled for slot in IMAGE_SLOTS}
-                html, comment = await retouch_template(
-                    self.llm, self.settings.template_model, current["html"], instruction, available
-                )
+                usage = Usage()
+                try:
+                    html, comment = await retouch_template(
+                        self.llm, self.settings.template_model, current["html"], instruction, available, usage
+                    )
+                finally:
+                    await self.record_usage(job_id, "retouch", self.settings.template_model, usage)
                 if html.strip() != current["html"].strip():
                     await self.store.save_template(
                         job_id, html=html, model=self.settings.template_model, validation_errors=[]

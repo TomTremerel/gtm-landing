@@ -39,7 +39,7 @@ async def test_run_research_calls_openrouter_with_the_web_search_tool() -> None:
         transport=httpx.MockTransport(handler),
     )
     body = json.loads(seen[0].content)
-    assert raw == {"slots": []} and cost == 0.3
+    assert raw == {"slots": []} and cost.cost == 0.3
     assert body["tools"][0]["type"] == "openrouter:web_search" and seen[0].headers["Authorization"] == "Bearer k"
 
 
@@ -79,7 +79,7 @@ async def test_tool_calls_are_run_and_answered_until_the_model_returns_the_json(
         domain="acme.fr", today=date(2026, 12, 7), language="fr", job_posting_url=None, pages={},
         api_key="k", base_url="https://or.test", model="m", contact_tool=tool, transport=httpx.MockTransport(handler),
     )
-    assert raw == {"slots": []} and round(cost, 2) == 0.3 and tool.arguments == ['{"company_domain": "a.fr"}']
+    assert raw == {"slots": []} and round(cost.cost or 0, 2) == 0.3 and tool.arguments == ['{"company_domain": "a.fr"}']
     assert [t.get("type") for t in sent[0]["tools"]] == ["openrouter:web_search", "function"]
     assert sent[1]["messages"][-1] == {"role": "tool", "tool_call_id": "c1", "content": '{"found": true, "name": "Claire Martin"}'}
 

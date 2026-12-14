@@ -244,3 +244,34 @@ def test_the_agent_note_is_returned_apart_from_the_editable_content(client: Test
     asyncio.run(seed())
     body = client.get(f"/api/landing/{JOB_ID}", headers=KEY).json()
     assert body["agent_note"] == "I could not find an image." and [r["slot"] for r in body["content"]] == ["company_name"]
+
+
+def test_usage_is_returned_per_page_and_in_the_list_but_not_as_editable_content(client: TestClient) -> None:
+    import asyncio
+
+    from landing_usage import Usage, make_entry
+
+    store: FakeStore = client.store  # type: ignore[attr-defined]
+
+    async def seed() -> None:
+        await store.create_job(domain="a.fr")
+        await store.add_usage(JOB_ID, make_entry("template", model="m", usage=Usage(1000, 500, 0.10)))
+        await store.add_usage(JOB_ID, make_entry("capture", units=1))
+
+    asyncio.run(seed())
+    body = client.get(f"/api/landing/{JOB_ID}", headers=KEY).json()
+    assert body["usage"]["total_cost"] == 0.1 and body["usage"]["captures"] == 1 and len(body["usage"]["entries"]) == 2
+    assert all(row["slot"] != "usage_log" for row in body["content"])
+    listed = client.get("/api/landing", headers=KEY).json()[0]["usage"]
+    assert listed["total_cost"] == 0.1 and "entries" not in listed
+
+
+def test_a_new_capture_is_logged_as_a_unit_and_a_cached_one_is_not(monkeypatch: pytest.MonkeyPatch, client: TestClient) -> None:
+    from landing_usage import parse_log
+
+    _seed_job(client)
+    _capture_stub(monkeypatch)
+    for _ in range(2):  # the second view is served from the cache
+        assert client.get(f"/api/landing/{JOB_ID}/capture/original", headers=KEY).status_code == 200
+    entries = parse_log(client.store.content["usage_log"]["value"])  # type: ignore[attr-defined]
+    assert [(e["step"], e["units"]) for e in entries] == [("capture", 1)]
