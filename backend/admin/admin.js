@@ -178,8 +178,11 @@ async function refreshDetail() {
   const readyNow = state.detail?.id === next.id && state.detail.status !== "ready" && next.status === "ready";
   const versionChanged = state.detail?.id === next.id && state.detail.template?.version !== next.template?.version;
   if (readyNow || versionChanged) state.previewStamp = Date.now();
+  const changed = JSON.stringify(next) !== JSON.stringify(state.detail) || readyNow || versionChanged;
   state.detail = next;
-  if (!editing) renderDetail(); // never rebuild the form while the admin is typing in it
+  // Rebuilding the panel reloads the preview and drops what is being typed: only do it when the data changed,
+  // and never while the admin is typing in it.
+  if (changed && !editing) renderDetail();
 }
 
 function renderDetail() {
@@ -247,7 +250,7 @@ function renderDetail() {
       h("p", {}, ready ? [safeLink(job.page_url, job.page_url), " ", h("button", { type: "button", class: "secondary", onclick: () => navigator.clipboard?.writeText(job.page_url) }, "Copier")] : h("span", { class: "muted" }, "La page sera accessible quand le statut sera « Prête ».")),
     ),
     h("div", { class: "cols" },
-      h("div", { class: "card" },
+      h("div", { class: "card retouch" },
         h("h2", {}, "Agent de retouche"),
         h("p", { class: "muted" }, "Décris le changement de style en français : l'agent produit une nouvelle version du template. Le contenu ne change pas. En cas d'échec, la version précédente reste en ligne."),
         instruction,
