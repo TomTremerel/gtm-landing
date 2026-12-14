@@ -78,6 +78,14 @@ Domains must resolve to public addresses. Statuses: `pending`, `capturing`, `cod
 
 Plain HTML/JS served by the same app at `/admin` (same origin, no build step, no CORS). It asks for the admin key (kept in `sessionStorage`) and offers: create a page (domain, language, style, job posting, optional screenshot for sites that block the capture service), the list with live status, and per page the retouch agent, an editor for every value with its sources, and a preview. Every value from the researcher is inserted as text only, and the page is served with a strict Content-Security-Policy.
 
+### Apollo contacts (optional)
+
+With `APOLLO_API_KEY` set, the researcher gets a `find_best_contact` tool (`backend/landing_apollo.py`). It calls it once per lookalike it keeps, with the company's domain and the persona's job titles. The tool runs Apollo's People Search (documented at 0 credits), ranks the results by title and seniority, then enriches the chosen person **without** the email or phone reveal parameters. The result is rebuilt from a whitelist: **name, job title, photo URL, LinkedIn URL**, and a person whose employer domain does not match is rejected. The page is filled from the tool's results by code, not from what the model writes, so the model cannot invent a contact. At most 8 lookups per job. The generated template shows, in the card of each lookalike, a "Who to contact" button that opens a panel in the site's style (photo, name, title, LinkedIn link). Without a key, or when Apollo has nobody, the panel is hidden. The contact fields are editable from the admin. Pages with contacts show named people: check that this fits your obligations (GDPR) before sending them.
+
+### Original vs generated (admin)
+
+The admin has a "Comparaison" card per page: the company's real site and the generated page side by side. A site that forbids framing (`X-Frame-Options`, `frame-ancestors`) is detected server-side; the admin then offers a screenshot of it on demand (one ScreenshotOne credit, never automatic).
+
 ### Deploying the API (Railway)
 
 Deployed as a service built from `backend/Dockerfile.landing`:

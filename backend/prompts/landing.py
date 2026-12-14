@@ -70,6 +70,14 @@ for _n in range(1, LOOKALIKE_COUNT + 1):
     SLOT_LIMITS.update(
         {f"lookalike_{_n}_name": 40, f"lookalike_{_n}_domain": 40, f"lookalike_{_n}_why": 110}
     )
+    SLOT_LIMITS.update(
+        {
+            f"lookalike_{_n}_contact_name": 60,
+            f"lookalike_{_n}_contact_title": 80,
+            f"lookalike_{_n}_contact_photo": 500,
+            f"lookalike_{_n}_contact_linkedin": 300,
+        }
+    )
 
 
 def placeholder(slot: str) -> str:

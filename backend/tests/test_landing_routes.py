@@ -212,3 +212,14 @@ def test_screenshot_failure_is_a_502_and_success_is_a_cacheable_jpeg(monkeypatch
 def test_admin_csp_lets_the_screenshot_blob_show_without_opening_scripts(client: TestClient) -> None:
     csp = client.get("/admin/").headers["content-security-policy"]
     assert "img-src https: data: blob:" in csp and "frame-src https:" in csp and "'unsafe-inline'" not in csp
+
+
+def test_contact_fields_are_editable_with_their_own_limits(client: TestClient) -> None:
+    import asyncio
+
+    asyncio.run(client.store.create_job(domain="a.fr"))  # type: ignore[attr-defined]
+    url = f"/api/landing/{JOB_ID}/content"
+    assert client.patch(url, headers=KEY, json={"slot": "lookalike_2_contact_name", "value": "Claire Martin"}).status_code == 200
+    assert client.patch(url, headers=KEY, json={"slot": "lookalike_2_contact_name", "value": "x" * 61}).status_code == 422
+    limits = {s["slot"]: s["limit"] for s in client.get("/api/landing/meta", headers=KEY).json()["slots"]}
+    assert limits["lookalike_1_contact_linkedin"] == 300 and "lookalike_6_contact_name" not in limits
