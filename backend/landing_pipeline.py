@@ -201,8 +201,8 @@ class Pipeline:
                         job_id, html=html, model=self.settings.template_model, validation_errors=[]
                     )
                 else:
-                    comment = f"Aucune modification n'a été faite. {comment}".strip()
-                await self.store.set_agent_note(job_id, comment or "L'agent n'a pas laissé de commentaire.")
+                    comment = f"No changes were made. {comment}".strip()
+                await self.store.set_agent_note(job_id, comment or "The agent left no comment.")
                 await self.store.set_status(job_id, "ready")
         except Exception as error:
             logger.exception("retouch %s failed", job_id)
