@@ -80,11 +80,14 @@ Plain HTML/JS served by the same app at `/admin` (same origin, no build step, no
 
 ### Deploying the API (Railway)
 
-1. New service from this repository, branch `feat/productize`, **root directory `backend`**. `backend/railway.json` selects `Dockerfile.landing` and the `/health` check.
-2. Set the variables listed in `backend/.env.landing.example`. Generate `LANDING_ADMIN_KEY` with a random 32+ character value.
-3. Check `GET /health`, then call the API with the header.
+Deployed as a service built from `backend/Dockerfile.landing`:
 
-The Netlify site (`site/`) only serves finished pages and stays separate.
+1. Create a service whose root is the `backend` directory (`railway up` from `backend/`, or a GitHub source with root directory `backend`).
+2. **Set `RAILWAY_DOCKERFILE_PATH=Dockerfile.landing`.** Without it Railway builds the original `backend/Dockerfile`, which has no start command: the container starts, exits at once and logs nothing, while the deployment is still reported as `SUCCESS`. In a test, `backend/railway.json` was **not** applied (the deployment manifest showed `dockerfilePath: /Dockerfile` and no health check), so do not rely on it.
+3. Set the variables listed in `backend/.env.landing.example`. Use a random `LANDING_ADMIN_KEY` of 32+ characters.
+4. Generate a domain, then check `GET /health` (`{"ok": true}`), that `/api/landing` answers 401 without the header, and that the original routes (`/`, `/api/screenshot`) answer 404.
+
+The Netlify site (`site/`) only serves finished pages and stays separate. Jobs run in the web process, so keep a single replica.
 
 ### Configuration
 
