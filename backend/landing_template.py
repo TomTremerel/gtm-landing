@@ -11,6 +11,8 @@ from PIL import Image
 
 from landing_usage import Usage
 from prompts.landing import (
+    MIN_IMAGES,
+    image_count_of,
     build_landing_prompt_messages,
     build_retouch_messages,
     validate_landing_html,
@@ -128,13 +130,18 @@ async def call_create_file(
 
 
 async def generate_valid_html(
-    client: Any, model: str, messages: list[Any], attempts: int = 2, usage: Usage | None = None
+    client: Any,
+    model: str,
+    messages: list[Any],
+    attempts: int = 2,
+    usage: Usage | None = None,
+    image_count: int = MIN_IMAGES,
 ) -> tuple[str, str]:
     """Call the model, validate, and give it one chance to fix the listed problems. Returns HTML and comment."""
     errors: list[str] = []
     for _ in range(attempts):
         html, comment = await call_create_file(client, model, messages, usage)
-        errors = validate_landing_html(html)
+        errors = validate_landing_html(html, image_count)
         if not errors:
             return html, comment
         messages = [
@@ -158,9 +165,10 @@ async def generate_template(
     design_tokens: str = "",
     page_outline: str = "",
     usage: Usage | None = None,
+    image_count: int = MIN_IMAGES,
 ) -> str:
-    messages = build_landing_prompt_messages(images, language, design_tokens, page_outline)
-    return (await generate_valid_html(client, model, messages, usage=usage))[0]
+    messages = build_landing_prompt_messages(images, language, design_tokens, page_outline, image_count)
+    return (await generate_valid_html(client, model, messages, usage=usage, image_count=image_count))[0]
 
 
 async def retouch_template(
@@ -172,6 +180,7 @@ async def retouch_template(
     usage: Usage | None = None,
 ) -> tuple[str, str]:
     """The modified HTML and the agent's comment on what it did or could not do."""
+    # The retouched page must keep every photo slot the current page uses.
     return await generate_valid_html(
-        client, model, build_retouch_messages(html, instruction, available_images), usage=usage
+        client, model, build_retouch_messages(html, instruction, available_images), usage=usage, image_count=image_count_of(html)
     )

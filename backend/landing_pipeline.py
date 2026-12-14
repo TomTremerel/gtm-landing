@@ -29,7 +29,7 @@ from landing_snapshot import snapshot_outline
 from landing_store import LandingStore
 from landing_template import capture_slices, generate_template, retouch_template
 from landing_usage import Usage, make_entry
-from prompts.landing import IMAGE_SLOTS
+from prompts.landing import IMAGE_SLOTS, MAX_IMAGES, MIN_IMAGES
 
 logger = logging.getLogger("landing")
 STYLES = ("screenshot", "outline")
@@ -168,6 +168,8 @@ class Pipeline:
     async def _run(self, job_id: str, request: JobRequest) -> None:
         await self.store.set_status(job_id, "capturing")
         pages = await fetch_employer_pages(request.domain)
+        # Found before the template is written: a site with many photos gets a template that uses them all.
+        site_images = await find_images(request.domain, pages, MAX_IMAGES)
         reference = await self.reference_inputs(request, pages)
         if request.style == "screenshot" and not request.screenshot_data_url:
             await self.record_usage(job_id, "capture", units=1)
@@ -176,7 +178,12 @@ class Pipeline:
         usage = Usage()
         try:
             html = await generate_template(
-                self.llm, self.settings.template_model, language=request.language, usage=usage, **reference
+                self.llm,
+                self.settings.template_model,
+                language=request.language,
+                usage=usage,
+                image_count=max(MIN_IMAGES, len(site_images)),
+                **reference,
             )
         finally:
             await self.record_usage(job_id, "template", self.settings.template_model, usage)
@@ -197,7 +204,7 @@ class Pipeline:
         content = build_content(raw, pages, date.today())
         if content.rejected or content.too_long:
             logger.info("job %s: rejected=%s too_long=%s", job_id, content.rejected, content.too_long)
-        rows = [*content.slots, *(contact_rows(content.slots, contact_tool.found) if contact_tool else []), *image_slots(await find_images(request.domain, pages), f"https://{request.domain}")]
+        rows = [*content.slots, *(contact_rows(content.slots, contact_tool.found) if contact_tool else []), *image_slots(site_images, f"https://{request.domain}")]
         if logo := await find_logo(request.domain, pages):
             rows.append(logo_slot(logo, f"https://{request.domain}"))
         await self.store.save_content(job_id, rows, self.settings.research_model)

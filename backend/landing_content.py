@@ -5,6 +5,7 @@ on hypotheses, lengths, "not already a customer", signal freshness). This module
 enforces them in code, so the page never shows content that breaks them.
 """
 
+import asyncio
 import html as html_lib
 import re
 from urllib.parse import quote, urljoin
@@ -16,6 +17,7 @@ from typing import Any
 import httpx
 
 from prompts.landing import (
+    MAX_IMAGES,
     LOOKALIKE_COUNT,
     RESEARCH_SLOTS,
     SLOT_LIMITS,
@@ -262,43 +264,55 @@ _META_TAG_RE = re.compile(r"<meta\b[^>]*>", re.I)
 _NOT_A_PHOTO_RE = re.compile(r"logo|icon|favicon|sprite|avatar|badge|payment|flag", re.I)
 
 
+_SIZE_SUFFIX_RE = re.compile(r"(-p-\d+|[-_]\d{2,4}x\d{2,4}|@\dx)(?=\.[a-z]+$)", re.I)
+
+
+def _image_key(url: str) -> str:
+    return _SIZE_SUFFIX_RE.sub("", url.split("?")[0]).lower()
+
+
 def image_candidates(home_html: str, base_url: str) -> list[str]:
     """Raster image URLs in page order, without logos and icons; the og:image comes last as a fallback."""
     # Webflow writes content= before property=, so read the attributes instead of relying on their order.
     og_images = [_attr(tag, "content") for tag in _META_TAG_RE.findall(home_html) if _attr(tag, "property").lower() == "og:image"]
     found = [m[1] or m[2] for m in _IMG_SRC_RE.finditer(home_html)] + og_images
     urls = (urljoin(base_url, html_lib.unescape(src.strip())) for src in found if not src.startswith("data:"))
-    return list(
-        dict.fromkeys(
-            url
-            for url in urls
-            if url.startswith("https://")
-            and url.split("?")[0].lower().endswith((".jpg", ".jpeg", ".png", ".webp"))
-            and not _NOT_A_PHOTO_RE.search(url.rsplit("/", 1)[-1])
-        )
-    )
+    photos = [
+        url
+        for url in urls
+        if url.startswith("https://")
+        and url.split("?")[0].lower().endswith((".jpg", ".jpeg", ".png", ".webp"))
+        and not _NOT_A_PHOTO_RE.search(url.rsplit("/", 1)[-1])
+    ]
+    # The same picture is often listed at several sizes (-p-800, -300x200, @2x): keep the first of each.
+    unique: dict[str, str] = {}
+    for url in photos:
+        unique.setdefault(_image_key(url), url)
+    return list(unique.values())
 
 
-async def find_images(domain: str, pages: dict[str, str], count: int = 2) -> list[str]:
-    """The first `count` candidates that load as images of at least MIN_IMAGE_BYTES (logo walls and icons are smaller)."""
+async def find_images(domain: str, pages: dict[str, str], count: int = MAX_IMAGES) -> list[str]:
+    """The first `count` candidates, in page order, that load as images of at least MIN_IMAGE_BYTES (logo walls and icons are smaller)."""
     base = f"https://{_host(domain)}"
     home = pages.get(base)
     if home is None:
         return []
     headers = {"User-Agent": "Mozilla/5.0 (compatible; landing-research/1.0)"}
-    chosen: list[str] = []
-    async with httpx.AsyncClient(timeout=15, follow_redirects=True, headers=headers) as client:
-        for url in image_candidates(home, base + "/"):
-            if len(chosen) == count:
-                break
+    gate = asyncio.Semaphore(8)
+
+    async def usable(client: httpx.AsyncClient, url: str) -> str | None:
+        async with gate:
             try:
                 response = await client.head(url)
             except httpx.HTTPError:
-                continue
-            size = int(response.headers.get("content-length") or 0)
-            if response.status_code == 200 and response.headers.get("content-type", "").startswith("image/") and size >= MIN_IMAGE_BYTES:
-                chosen.append(str(response.url))
-    return chosen
+                return None
+        size = int(response.headers.get("content-length") or 0)
+        ok = response.status_code == 200 and response.headers.get("content-type", "").startswith("image/") and size >= MIN_IMAGE_BYTES
+        return str(response.url) if ok else None
+
+    async with httpx.AsyncClient(timeout=15, follow_redirects=True, headers=headers) as client:
+        checked = await asyncio.gather(*(usable(client, url) for url in image_candidates(home, base + "/")))
+    return [url for url in checked if url][:count]
 
 
 def image_slots(urls: list[str], source_url: str) -> list[Slot]:

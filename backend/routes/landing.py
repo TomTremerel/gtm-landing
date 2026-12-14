@@ -16,11 +16,11 @@ from landing_pipeline import STYLES, JobRequest, Pipeline
 from landing_store import AGENT_NOTE_SLOT
 from landing_usage import USAGE_SLOT, parse_log, summarize
 from landing_template import CaptureError, capture_url_bytes
-from prompts.landing import CONTACT_SLOTS, RESEARCH_SLOTS, SLOT_LIMITS
+from prompts.landing import CONTACT_SLOTS, EXTRA_IMAGE_SLOTS, RESEARCH_SLOTS, SLOT_LIMITS
 
 _DOMAIN_RE = re.compile(r"^(?=.{4,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,24}$")
 # Slots an admin may edit by hand. The author, CTA and repo link live elsewhere.
-EDITABLE_SLOTS = (*RESEARCH_SLOTS, *CONTACT_SLOTS, "logo_url", "image_1_url", "image_2_url", "repo_label", "repo_url")
+EDITABLE_SLOTS = (*RESEARCH_SLOTS, *CONTACT_SLOTS, "logo_url", "image_1_url", "image_2_url", *EXTRA_IMAGE_SLOTS, "repo_label", "repo_url")
 
 
 def require_admin(x_admin_key: str | None = Header(default=None)) -> None:

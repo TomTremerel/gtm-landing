@@ -45,6 +45,20 @@ CONTACT_SLOTS = tuple(
 ALL_SLOTS_ORDERED = (*STATIC_SLOTS, *RESEARCH_SLOTS, *CONTACT_SLOTS)
 ALL_SLOTS = frozenset(ALL_SLOTS_ORDERED)
 
+# Site photos: image_1 and image_2 always exist. A site with many photos gets more, up to MAX_IMAGES, and the
+# template of that page must use every one it was given (the extra slots are not required elsewhere).
+MAX_IMAGES = 10
+MIN_IMAGES = 2
+EXTRA_IMAGE_SLOTS = tuple(f"image_{n}_url" for n in range(MIN_IMAGES + 1, MAX_IMAGES + 1))
+ALLOWED_SLOTS = ALL_SLOTS | frozenset(EXTRA_IMAGE_SLOTS)
+_IMAGE_SLOT_RE = re.compile(r"image_(\d+)_url")
+
+
+def image_count_of(html: str) -> int:
+    """How many photo slots a template uses (at least MIN_IMAGES): what a retouch must keep."""
+    used = [int(n) for n in _IMAGE_SLOT_RE.findall(html)]
+    return max([MIN_IMAGES, *(n for n in used if n <= MAX_IMAGES)])
+
 # Max characters per researcher slot. Must match the slot table of
 # prompts/researcher.md (a test checks it).
 LOOKALIKE_CANDIDATES = 8
@@ -143,25 +157,26 @@ _DATA_IF_RE = re.compile(r'data-if="([^"]*)"')
 _ATTR_WITH_PLACEHOLDER_RE = re.compile(r'([\w:-]+)\s*=\s*"[^"]*\{\{[^"]*"')
 # The only images allowed: the header logo, the two site photos and the contact photos, whose src is exactly their slot.
 _SLOT_IMG_RE = re.compile(
-    r'<img\b[^>]*\bsrc="\{\{(?:logo_url|image_[12]_url|lookalike_[1-5]_contact_photo)\}\}"[^>]*>', re.IGNORECASE
+    r'<img\b[^>]*\bsrc="\{\{(?:logo_url|image_(?:[1-9]|10)_url|lookalike_[1-5]_contact_photo)\}\}"[^>]*>', re.IGNORECASE
 )
 
 
-def validate_landing_html(html: str) -> list[str]:
+def validate_landing_html(html: str, image_count: int = MIN_IMAGES) -> list[str]:
     """Return the problems that would break rendering. Empty list means valid."""
     errors: list[str] = []
 
     found = _PLACEHOLDER_RE.findall(html)
     if html.count("{{") != len(found):
         errors.append("malformed placeholder: expected {{slot_name}} (lowercase, a-z0-9_)")
-    missing = sorted(ALL_SLOTS - set(found))
+    required = ALL_SLOTS | frozenset(EXTRA_IMAGE_SLOTS[: max(0, min(image_count, MAX_IMAGES) - MIN_IMAGES)])
+    missing = sorted(required - set(found))
     if missing:
         errors.append(f"missing placeholders: {', '.join(missing)}")
-    unknown = sorted(set(found) - ALL_SLOTS)
+    unknown = sorted(set(found) - ALLOWED_SLOTS)
     if unknown:
         errors.append(f"unknown placeholders: {', '.join(unknown)}")
 
-    unknown_data_if = sorted(set(_DATA_IF_RE.findall(html)) - ALL_SLOTS)
+    unknown_data_if = sorted(set(_DATA_IF_RE.findall(html)) - ALLOWED_SLOTS)
     if unknown_data_if:
         errors.append(f"unknown data-if slots: {', '.join(unknown_data_if)}")
 
@@ -178,7 +193,7 @@ def validate_landing_html(html: str) -> list[str]:
 
     if re.search(r"<img\b", html_without_logo, re.IGNORECASE):
         errors.append(
-            '<img> is only allowed with src="{{logo_url}}", "{{image_1_url}}", "{{image_2_url}}" '
+            '<img> is only allowed with src="{{logo_url}}", "{{image_N_url}}" (N = 1 to 10) '
             'or "{{lookalike_N_contact_photo}}"'
         )
 
@@ -190,13 +205,22 @@ def build_landing_prompt_messages(
     language: str = "en",
     design_tokens: str = "",
     page_outline: str = "",
+    image_count: int = MIN_IMAGES,
 ) -> list[ChatCompletionMessageParam]:
-    slot_list = "\n".join(f"  - {placeholder(slot)}" for slot in ALL_SLOTS_ORDERED)
+    image_count = max(MIN_IMAGES, min(image_count, MAX_IMAGES))
+    extra_images = EXTRA_IMAGE_SLOTS[: image_count - MIN_IMAGES]
+    slot_list = "\n".join(f"  - {placeholder(slot)}" for slot in (*ALL_SLOTS_ORDERED, *extra_images))
     fixed_texts = "\n".join(f"  - {text}" for text in FIXED_TEXTS)
     lookalike_example = placeholder("lookalike_1_domain")
     measured_block = (
         f"\nMeasured from the company's own stylesheets (use these values, they are exact):\n{design_tokens}\n"
         if design_tokens
+        else ""
+    )
+    extra_images_brief = (
+        f"""This company's site has many photos, so {len(extra_images)} more are provided, in the order they appear on its site: {", ".join(placeholder(slot) for slot in extra_images)}. Use EVERY one of them, each in its own framed picture (the same picture treatment as the first two), spread through the page where the screenshot's own sections show pictures or cards: alternate picture-and-text rows in the ICP, persona and customers sections, a photo strip or gallery band, picture headers on cards. Each one has its own wrapper with data-if="image_N_url". Vary sizes and positions so the page does not look like a stack of identical blocks, and keep the layout good when any of them is missing.
+"""
+        if extra_images
         else ""
     )
     user_prompt = f"""
@@ -248,7 +272,7 @@ Two real photos from the company's own site are provided at render time and may 
 - {placeholder("image_1_url")}: the hero visual. Put it where the screenshot's hero shows its main picture, as <img src="{placeholder("image_1_url")}" alt="" loading="lazy">, in the screenshot's picture frame style (radius, shadow, border), with object-cover inside a box of fixed aspect ratio. If the screenshot's hero has no picture, still place it as a framed visual beside or under the title.
 - {placeholder("image_2_url")}: a second framed photo, in the persona section or the closing band, same treatment.
 Put data-if="image_1_url" (or "image_2_url") on the picture's wrapper element, so no empty frame remains and the layout still looks complete without it. Never write alt text, since it would be visible fixed text.
-
+{extra_images_brief}
 ## Fidelity (most important)
 
 The result must look like the same brand made this page, not like a generic template in the same colors.
@@ -297,7 +321,7 @@ The page is written in French. Use <html lang="fr">. Wherever this brief names a
     ]
 
 
-IMAGE_SLOTS = ("logo_url", "image_1_url", "image_2_url")
+IMAGE_SLOTS = ("logo_url", "image_1_url", "image_2_url", *EXTRA_IMAGE_SLOTS)
 
 
 def build_retouch_messages(
@@ -305,9 +329,10 @@ def build_retouch_messages(
 ) -> list[ChatCompletionMessageParam]:
     """Ask for a modified version of an existing template. The validator stays the safety net."""
     slots = ", ".join(placeholder(slot) for slot in ALL_SLOTS_ORDERED)
+    in_page = [slot for slot in IMAGE_SLOTS if f"{{{{{slot}}}}}" in html or slot in ("logo_url", "image_1_url", "image_2_url")]
     images = "\n".join(
         f"  - {placeholder(slot)}: {'has an image' if (available_images or {}).get(slot) else 'EMPTY for this page'}"
-        for slot in IMAGE_SLOTS
+        for slot in in_page
     )
     user_prompt = f"""
 Here is an HTML + Tailwind landing page template with placeholders. Apply this change request and return the COMPLETE modified HTML:

@@ -275,3 +275,14 @@ def test_a_new_capture_is_logged_as_a_unit_and_a_cached_one_is_not(monkeypatch: 
         assert client.get(f"/api/landing/{JOB_ID}/capture/original", headers=KEY).status_code == 200
     entries = parse_log(client.store.content["usage_log"]["value"])  # type: ignore[attr-defined]
     assert [(e["step"], e["units"]) for e in entries] == [("capture", 1)]
+
+
+def test_the_extra_photo_slots_are_editable_https_urls_with_a_limit(client: TestClient) -> None:
+    import asyncio
+
+    asyncio.run(client.store.create_job(domain="a.fr"))  # type: ignore[attr-defined]
+    url = f"/api/landing/{JOB_ID}/content"
+    assert client.patch(url, headers=KEY, json={"slot": "image_10_url", "value": "https://cdn.co/a.jpg"}).status_code == 200
+    assert client.patch(url, headers=KEY, json={"slot": "image_11_url", "value": "https://cdn.co/a.jpg"}).status_code == 422
+    slots = {s["slot"] for s in client.get("/api/landing/meta", headers=KEY).json()["slots"]}
+    assert {f"image_{n}_url" for n in range(1, 11)} <= slots
