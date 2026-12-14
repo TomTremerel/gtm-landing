@@ -9,6 +9,58 @@ https://github.com/user-attachments/assets/ec08a5e6-9606-41c5-b03a-1bf47dfeba75
 
 This fork reuses the screenshot-to-code engine to generate a **proposal landing page per target company**. Input: a company domain. Output: a link `https://<site>/<uid>` to a page that copies the company's visual style and holds researched content (estimated ICP and buyer persona with the reasoning, public customers, competitors, lookalike prospects) plus a ready-to-send `mailto:` reply button.
 
+### Demo
+
+<!--
+  Demo video (sped-up screen recording of how this was built).
+  On github.com: edit this file, drag the .mp4 into the editor, and paste the generated
+  https://github.com/user-attachments/assets/... URL on its own line right below this comment.
+  GitHub renders it as an inline player. (The repository is private: only people with access can play it.)
+-->
+
+> Video: coming soon.
+
+### How it was built
+
+The project was built step by step with Claude Code (Sonnet 5.5) steering the work, reusing the existing screenshot-to-code repository instead of starting from scratch. In the order it happened:
+
+1. **Start from the existing engine.** Options were compared (a cloud-hosted Claude Code agent, the Agent SDK, reusing this repo). Reusing the repo won: keep its backend, change the prompts, add the missing pieces around it.
+2. **Fix the variable system first.** A fixed list of `{{slots}}` (text, links, three kinds of images) that every generated page must contain, checked by `validate_landing_html`, so that content can be filled in later without touching the code.
+3. **Write the researcher, test it on Ramp.** A prompt with one slot table, per-value sources and evidence quotes, and hard rules (short values, no invention). Run on Ramp to see what breaks (see below).
+4. **Generate the first template on Ramp**, render it with the researched content, and tighten it: shorter texts, a navigation bar and the brand logo, competitors, a `mailto:` reply button, photos taken from the company's own site.
+5. **Store and serve.** Supabase tables for jobs, template versions and content; a Netlify function that merges them at request time at `/<uid>`.
+6. **Try other sites.** Perplexity (blocked by Cloudflare, and a chat app rather than a landing page) and ComboHR (French, Webflow), which led to the French option, the measured design tokens and the Playwright "outline" style reference.
+7. **Compare two style references on the same site**, and two researchers (a Haiku sub-agent, then Gemini 3.8 Flash with web search).
+8. **Productize.** A dedicated API app, an admin front, deployment on Railway, Apollo contacts, captures instead of iframes in the comparison.
+
+### Dead ends and what fixed them
+
+| What happened | What was done |
+| --- | --- |
+| On Ramp, some "lookalike prospects" were in fact Ramp's own customers (found on its customer pages and logo wall) | A prompt rule, plus a code check against the employer's page source (including logo file names); customer listing pages are fetched first |
+| The Haiku researcher ignored length and confidence rules | The rules moved into code (`build_content`): over-length values are dropped, a hypothesis can never be "high" confidence |
+| Sonnet refused a forced `tool_choice` | `tool_choice="auto"` |
+| ScreenshotOne was blocked by Cloudflare on perplexity.ai (HTTP 500, then a "verifying you are not a bot" page) | No bypass attempted. A manual screenshot can be sent with the request, and a Playwright-rendered outline works as a second style reference |
+| Style copied from screenshots drifted on colors and fonts | Fonts, colors and radii measured from the site's own CSS and added to the prompt; four screenshot slices instead of two |
+| The Haiku researcher proposed large US chains (Burger King, Cava) as prospects for a small French company | Gemini 3.8 Flash with OpenRouter web search returned French mid-size operators. **But 4 of its 5 cited article URLs were dead links in a test**: the sources are not verified yet |
+| `og:image` was missed on Webflow sites (`content` written before `property`), so a page had no photo | Attributes are now read, not matched by order |
+| Railway built the original Dockerfile (no start command), so the container exited silently while the deployment still showed `SUCCESS` | `RAILWAY_DOCKERFILE_PATH=Dockerfile.landing`; `railway.json` was not applied in a test |
+| Many sites forbid being framed (`X-Frame-Options`), so the "original" pane stayed empty | Two cached captures (ScreenshotOne, one credit each, stored in Supabase Storage) replace the iframes |
+| The admin reloaded its preview every 5 seconds and could drop typed text | Redraw only when data changed, never while typing |
+
+### Production architecture
+
+```mermaid
+flowchart LR
+    ADMIN["Admin front<br/>/admin"] -->|X-Admin-Key| API["FastAPI app on Railway<br/>landing_app.py"]
+    API --> OR["OpenRouter<br/>Sonnet: template and retouch<br/>Gemini + web search: research"]
+    API --> SS["ScreenshotOne<br/>captures"]
+    API --> AP["Apollo<br/>best contact per lookalike"]
+    API --> DB[("Supabase<br/>tables + Storage")]
+    DB --> NF["Netlify function /uid"]
+    V(["Visitor"]) --> NF
+```
+
 ### Workflow
 
 ```mermaid
