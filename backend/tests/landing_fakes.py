@@ -86,6 +86,7 @@ class FakeLLM:
     def __init__(self, *htmls: str, comments: list[str] | None = None, usage: tuple[int, int, float] | None = None) -> None:
         self.usage = usage  # (input tokens, output tokens, dollars) sent in the last chunk, like OpenRouter does
         self.htmls = list(htmls)
+        self.image_notes: object = None  # sent as `image_notes` of create_file when set
         self.comments = list(comments or [])
         self.calls: list[list[Any]] = []
         self.chat = SimpleNamespace(completions=SimpleNamespace(create=self._create))
@@ -93,7 +94,7 @@ class FakeLLM:
     async def _create(self, *, messages: list[Any], **_: Any) -> Any:
         self.calls.append(messages)
         html = self.htmls.pop(0)
-        call = SimpleNamespace(function=SimpleNamespace(arguments=json.dumps({"path": "index.html", "content": html, "comment": self.comments.pop(0) if self.comments else ""})))
+        call = SimpleNamespace(function=SimpleNamespace(arguments=json.dumps({"path": "index.html", "content": html, "comment": self.comments.pop(0) if self.comments else "", **({"image_notes": self.image_notes} if self.image_notes is not None else {})})))
         chunk = SimpleNamespace(choices=[SimpleNamespace(delta=SimpleNamespace(tool_calls=[call]))])
 
         async def stream() -> Any:

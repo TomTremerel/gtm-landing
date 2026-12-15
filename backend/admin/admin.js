@@ -813,7 +813,8 @@ function buildImageField(ws, section, item) {
     if (ok && img.getAttribute("src") !== value) img.setAttribute("src", value);
   });
   field.empty = "Empty: this block is hidden on the page";
-  return h("div", { class: "imgfield" }, thumb, field.el);
+  field.note = h("p", { class: "muted img-note", hidden: true });
+  return h("div", { class: "imgfield" }, thumb, h("div", { class: "imgfield-main" }, field.el, field.note));
 }
 
 function addField(ws, section, { slot, limit }) {
@@ -950,6 +951,11 @@ function syncContent(rows, fetchStartedAt) {
       const block = sourcesBlock(row);
       if (block && open) block.open = true;
       field.sources.replaceChildren(...(block ? [block] : []));
+      if (field.note) {
+        const text = row?.value && row.research_model !== "admin" ? row.evidence_quote ?? "" : ""; // a replaced image no longer matches its description
+        field.note.textContent = text;
+        field.note.hidden = !text;
+      }
     }
   }
 }

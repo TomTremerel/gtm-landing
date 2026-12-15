@@ -15,6 +15,8 @@ from openai import AsyncOpenAI
 
 from landing_apollo import ApolloClient, ContactTool, contact_rows
 from landing_content import (
+    MAX_CANDIDATES,
+    measure_images,
     build_content,
     build_cta_mailto,
     fetch_design_tokens,
@@ -29,7 +31,7 @@ from landing_snapshot import snapshot_outline
 from landing_store import LandingStore
 from landing_template import capture_slices, generate_template, retouch_template
 from landing_usage import Usage, make_entry
-from prompts.landing import IMAGE_SLOTS, MAX_IMAGES, MIN_IMAGES
+from prompts.landing import IMAGE_SLOTS, MAX_IMAGES, MIN_IMAGES, ImageInfo
 
 logger = logging.getLogger("landing")
 STYLES = ("screenshot", "outline")
@@ -190,13 +192,18 @@ class Pipeline:
         self, job_id: str, request: JobRequest, pages: dict[str, str], research: "asyncio.Task[str | None]"
     ) -> None:
         # Found before the template is written: a site with many photos gets a template that uses them all.
-        site_images = await find_images(request.domain, pages, request.max_images) if request.max_images else []
+        # Measured too: small images and banners are dropped, and the template model sees the ones that remain.
+        site_images: list[ImageInfo] = []
+        if request.max_images:
+            candidates = await find_images(request.domain, pages, MAX_CANDIDATES)
+            site_images = (await measure_images(candidates))[: request.max_images]
         reference = await self.reference_inputs(request, pages)
         if request.style == "screenshot" and not request.screenshot_data_url:
             await self.record_usage(job_id, "capture", units=1)
 
         await self.store.set_status(job_id, "coding")
         usage = Usage()
+        notes: dict[str, str] = {}  # the model's description of each photo, shown in the admin
         try:
             html = await generate_template(
                 self.llm,
@@ -204,6 +211,8 @@ class Pipeline:
                 language=request.language,
                 usage=usage,
                 image_count=max(MIN_IMAGES, len(site_images)),
+                image_infos=site_images,
+                notes=notes,
                 **reference,
             )
         finally:
@@ -211,7 +220,7 @@ class Pipeline:
         await self.store.save_template(job_id, html=html, model=self.settings.template_model, validation_errors=[])
 
         site = f"https://{request.domain}"
-        rows = image_slots(site_images, site)
+        rows = image_slots([i.url for i in site_images], site, notes, [i.size_text for i in site_images])
         if logo := await find_logo(request.domain, pages):
             rows.append(logo_slot(logo, site))
         if rows:
@@ -239,6 +248,14 @@ class Pipeline:
         await self.store.save_content(job_id, rows, self.settings.research_model)
         return next((s["value"] for s in content.slots if s["slot"] == "company_name"), None)
 
+    async def _page_images(self, job_id: str, html: str, available: dict[str, bool]) -> dict[str, ImageInfo]:
+        """Size and preview of the photos the page uses and has, for the retouch agent. Failures leave a photo out."""
+        urls = {row["slot"]: row["value"] for row in await self.store.get_content(job_id) if row.get("value") and available.get(row["slot"])}
+        used = [slot for slot in urls if slot.startswith("image_") and f"{{{{{slot}}}}}" in html][:MAX_IMAGES]
+        infos = await measure_images([urls[slot] for slot in used])
+        by_url = {info.url: info for info in infos}
+        return {slot: by_url[urls[slot]] for slot in used if urls[slot] in by_url}
+
     async def retouch(self, job_id: str, instruction: str) -> None:
         """New template version from the current one, plus the agent's comment for the admin.
 
@@ -252,10 +269,11 @@ class Pipeline:
                 await self.store.set_status(job_id, "coding")
                 filled = {row["slot"] for row in await self.store.get_content(job_id) if row.get("value")}
                 available = {slot: slot in filled for slot in IMAGE_SLOTS}
+                infos = await self._page_images(job_id, current["html"], available)
                 usage = Usage()
                 try:
                     html, comment = await retouch_template(
-                        self.llm, self.settings.template_model, current["html"], instruction, available, usage
+                        self.llm, self.settings.template_model, current["html"], instruction, available, usage, infos
                     )
                 finally:
                     await self.record_usage(job_id, "retouch", self.settings.template_model, usage)

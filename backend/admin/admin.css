@@ -297,6 +297,8 @@ input[type="file"].input { padding: 7px 8px; }
 .thumb.wide { width: 72px; height: 44px; } .thumb.wide img { object-fit: contain; background: #fff; }
 .imgfield { display: grid; grid-template-columns: auto 1fr; gap: 12px; align-items: start; }
 .imgfield .field { grid-column: 2; }
+.imgfield-main { min-width: 0; }
+.img-note { margin: 4px 0 0; font-size: 12px; overflow-wrap: anywhere; }
 
 /* Agent */
 .chat { padding: 16px; display: flex; flex-direction: column; gap: 12px; }

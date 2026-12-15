@@ -12,7 +12,9 @@ from PIL import Image
 from landing_usage import Usage
 from prompts.landing import (
     MIN_IMAGES,
+    ImageInfo,
     image_count_of,
+    parse_image_notes,
     build_landing_prompt_messages,
     build_retouch_messages,
     validate_landing_html,
@@ -31,6 +33,10 @@ CREATE_FILE_TOOL: Any = {
                 "path": {"type": "string"},
                 "content": {"type": "string"},
                 "comment": {"type": "string", "description": "One to three short sentences for the admin: what was done, what could not be."},
+                "image_notes": {
+                    "type": "string",
+                    "description": "Optional. One line per attached photo: `image_N_url: kind \u00b7 subject` (kind: people, team, customer, office, product_ui, illustration, logo, abstract or other; subject: at most 80 characters).",
+                },
             },
             "required": ["path", "content"],
         },
@@ -96,12 +102,13 @@ async def capture_slices(domain: str, access_key: str, transport: httpx.AsyncBas
 
 
 async def call_create_file(
-    client: Any, model: str, messages: list[Any], usage: Usage | None = None
+    client: Any, model: str, messages: list[Any], usage: Usage | None = None, notes: dict[str, str] | None = None
 ) -> tuple[str, str]:
     """One streamed model call that must answer with a create_file tool call; returns the HTML and its comment.
 
     The tokens and the dollar cost OpenRouter reports in the last chunk are added to `usage`, even when the
-    answer turns out unusable: a failed call still costs money.
+    answer turns out unusable: a failed call still costs money. The photo descriptions of the optional
+    `image_notes` argument are added to `notes` when it is given (garbled notes are ignored).
     """
     # Sonnet refuses a forced tool_choice, so it is left on "auto".
     stream = await client.chat.completions.create(
@@ -124,6 +131,8 @@ async def call_create_file(
                     arguments += call.function.arguments
     try:
         data = json.loads(arguments)
+        if notes is not None:
+            notes.update(parse_image_notes(data.get("image_notes")))
         return data["content"], str(data.get("comment") or "").strip()[:600]
     except (ValueError, KeyError, TypeError) as error:
         raise TemplateError(f"the model returned no usable file ({len(arguments)} characters)") from error
@@ -136,11 +145,12 @@ async def generate_valid_html(
     attempts: int = 2,
     usage: Usage | None = None,
     image_count: int = MIN_IMAGES,
+    notes: dict[str, str] | None = None,
 ) -> tuple[str, str]:
     """Call the model, validate, and give it one chance to fix the listed problems. Returns HTML and comment."""
     errors: list[str] = []
     for _ in range(attempts):
-        html, comment = await call_create_file(client, model, messages, usage)
+        html, comment = await call_create_file(client, model, messages, usage, notes)
         errors = validate_landing_html(html, image_count)
         if not errors:
             return html, comment
@@ -166,9 +176,12 @@ async def generate_template(
     page_outline: str = "",
     usage: Usage | None = None,
     image_count: int = MIN_IMAGES,
+    image_infos: list[ImageInfo] | None = None,
+    notes: dict[str, str] | None = None,
 ) -> str:
-    messages = build_landing_prompt_messages(images, language, design_tokens, page_outline, image_count)
-    return (await generate_valid_html(client, model, messages, usage=usage, image_count=image_count))[0]
+    """The template HTML. The model sees the photos of `image_infos`; its descriptions of them are added to `notes`."""
+    messages = build_landing_prompt_messages(images, language, design_tokens, page_outline, image_count, image_infos)
+    return (await generate_valid_html(client, model, messages, usage=usage, image_count=image_count, notes=notes))[0]
 
 
 async def retouch_template(
@@ -178,9 +191,10 @@ async def retouch_template(
     instruction: str,
     available_images: dict[str, bool] | None = None,
     usage: Usage | None = None,
+    image_infos: dict[str, ImageInfo] | None = None,
 ) -> tuple[str, str]:
     """The modified HTML and the agent's comment on what it did or could not do."""
     # The retouched page must keep every photo slot the current page uses.
     return await generate_valid_html(
-        client, model, build_retouch_messages(html, instruction, available_images), usage=usage, image_count=image_count_of(html)
+        client, model, build_retouch_messages(html, instruction, available_images, image_infos), usage=usage, image_count=image_count_of(html)
     )

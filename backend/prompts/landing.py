@@ -1,4 +1,5 @@
 import re
+from dataclasses import dataclass
 
 from openai.types.chat import ChatCompletionContentPartParam, ChatCompletionMessageParam
 
@@ -58,6 +59,80 @@ def image_count_of(html: str) -> int:
     """How many photo slots a template uses (at least MIN_IMAGES): what a retouch must keep."""
     used = [int(n) for n in _IMAGE_SLOT_RE.findall(html)]
     return max([MIN_IMAGES, *(n for n in used if n <= MAX_IMAGES)])
+
+
+@dataclass
+class ImageInfo:
+    """One photo of the company's site: its measured size and a small preview the template model looks at."""
+
+    url: str
+    width: int
+    height: int
+    preview: str = ""  # JPEG data URL, longest side <= 768 px; "" when none could be made
+
+    @property
+    def orientation(self) -> str:
+        ratio = self.width / self.height
+        return "landscape" if ratio > 1.1 else "portrait" if ratio < 0.9 else "square"
+
+    @property
+    def size_text(self) -> str:
+        return f"{self.width}x{self.height}"
+
+
+def image_caption(n: int, info: ImageInfo) -> str:
+    """The text part that precedes a photo in the model request."""
+    return f"image_{n}_url \u2014 natural size {info.width}x{info.height} px, {info.orientation}"
+
+
+def image_parts(infos: list[ImageInfo]) -> list[ChatCompletionContentPartParam]:
+    """A caption then the preview of each photo that has one, numbered in page order."""
+    parts: list[ChatCompletionContentPartParam] = []
+    for n, info in enumerate(infos[:MAX_IMAGES], start=1):
+        if info.preview:
+            parts.append({"type": "text", "text": image_caption(n, info)})
+            parts.append({"type": "image_url", "image_url": {"url": info.preview, "detail": "low"}})
+    return parts
+
+
+def parse_image_notes(raw: object) -> dict[str, str]:
+    """`image_notes` of create_file ("image_N_url: kind \u00b7 subject" per line) as {slot: text}. Never raises."""
+    notes: dict[str, str] = {}
+    if not isinstance(raw, str):
+        return notes
+    for line in raw.splitlines():
+        slot, sep, text = line.partition(":")
+        slot, text = slot.strip().strip("-* `").lower(), " ".join(text.split())[:140]
+        if sep and text and re.fullmatch(r"image_\d{1,2}_url", slot) and slot in IMAGE_SLOTS:
+            notes[slot] = text
+    return notes
+
+
+def build_images_section(image_count: int, infos: list[ImageInfo]) -> str:
+    """The Images section of the template prompt when the photos are known (measured, and attached to the request)."""
+    catalog = "\n".join(
+        f"  - {placeholder(f'image_{n}_url')}: {info.width}x{info.height} px, {info.orientation}, aspect-[{info.width}/{info.height}], max natural width {info.width}px"
+        for n, info in enumerate(infos, start=1)
+    )
+    empty = [f"image_{n}_url" for n in range(len(infos) + 1, image_count + 1)]
+    empty_line = (
+        f"\nNo photo for {', '.join(placeholder(slot) for slot in empty)}: they stay empty at render time. Still write each of them once, inside a wrapper with data-if, so the page is valid and the wrapper disappears."
+        if empty
+        else ""
+    )
+    return f"""## Images
+
+The company's own site provides {len(infos)} photo(s), already filtered (low resolution, banners and icons removed). They are attached to this request, each one right after a line "image_N_url \u2014 natural size ..."; look at them to decide what each one shows (people, team, customer, office, product screenshot, illustration, abstract). The slots, numbered in the order of the company's page:
+{catalog}{empty_line}
+
+Hard rules for the photos:
+1. Place each photo in a section whose meaning matches what it shows. people, team and customer photos go in the persona, customers or closing areas. office photos go in the hero or as backgrounds. Product UI screenshots go ONLY in the hero or a product-style showcase area, NEVER in the Customers, Competitors or Lookalikes sections. Illustrations and abstract images are decoration.
+2. NEVER crop a photo. Give its frame the photo's real aspect ratio with a Tailwind arbitrary value taken from its width and height (for example aspect-[1600/900]). Use object-contain for UI screenshots, for any image with readable text and for portraits. Use object-cover only when the frame's ratio is within about 15% of the photo's ratio, and then set object-position (for example object-top, object-left, object-right) at the important part of the photo. Never use a fixed-height crop box.
+3. Never upscale a photo beyond about 1.5x its natural width: give the picture a max-width from its natural width (for example max-w-[600px] for a 400 px wide photo) and center it or let the text column fill the rest.
+4. If no photo fits a section, leave that section without a picture instead of forcing one.
+5. Every photo listed above must still appear somewhere on the page, in its own wrapper carrying data-if="image_N_url" so no empty frame remains. Each as <img src="{placeholder("image_N_url")}" alt="" loading="lazy">. Never write alt text, since it would be visible fixed text.
+6. In the `image_notes` field of create_file, write one line per photo: `image_N_url: kind \u00b7 subject`, with kind one of people, team, customer, office, product_ui, illustration, logo, abstract, other and subject a plain description of at most 80 characters.
+"""
 
 # Max characters per researcher slot. Must match the slot table of
 # prompts/researcher.md (a test checks it).
@@ -206,6 +281,7 @@ def build_landing_prompt_messages(
     design_tokens: str = "",
     page_outline: str = "",
     image_count: int = MIN_IMAGES,
+    image_infos: list[ImageInfo] | None = None,
 ) -> list[ChatCompletionMessageParam]:
     image_count = max(MIN_IMAGES, min(image_count, MAX_IMAGES))
     extra_images = EXTRA_IMAGE_SLOTS[: image_count - MIN_IMAGES]
@@ -222,6 +298,18 @@ def build_landing_prompt_messages(
 """
         if extra_images
         else ""
+    )
+    images_section = (
+        build_images_section(image_count, image_infos)
+        if image_infos
+        else f"""## Images
+
+Two real photos from the company's own site are provided at render time and may be missing:
+- {placeholder("image_1_url")}: the hero visual. Put it where the screenshot's hero shows its main picture, as <img src="{placeholder("image_1_url")}" alt="" loading="lazy">, in the screenshot's picture frame style (radius, shadow, border), with object-cover inside a box of fixed aspect ratio. If the screenshot's hero has no picture, still place it as a framed visual beside or under the title.
+- {placeholder("image_2_url")}: a second framed photo, in the persona section or the closing band, same treatment.
+Put data-if="image_1_url" (or "image_2_url") on the picture's wrapper element, so no empty frame remains and the layout still looks complete without it. Never write alt text, since it would be visible fixed text.
+{extra_images_brief}
+"""
     )
     user_prompt = f"""
 Generate the code for a landing page that copies the VISUAL STYLE of the provided screenshot(s): colors, typography, spacing, corner radius, shadows, button and card styles, layout rhythm. Do NOT copy its content.
@@ -266,13 +354,7 @@ The navigation labels are "ICP", "Persona", "Customers", "Competitors" and "Look
    Each lookalike card also has a contact panel, hidden until the visitor clicks the card's "Who to contact" button (use a <details>/<summary> element styled as the button, or a button toggling a class with a small inline <script> that contains NO placeholder). The panel shows, in the style of the screenshot's cards and in the page's accent colors: the person's photo as <img src="{placeholder("lookalike_N_contact_photo")}" alt="" loading="lazy" referrerpolicy="no-referrer"> (round or with the screenshot's picture radius, object-cover, fixed square size), the name {placeholder("lookalike_N_contact_name")}, the job title {placeholder("lookalike_N_contact_title")}, and a link with the fixed text "LinkedIn" whose href is {placeholder("lookalike_N_contact_linkedin")}. Never show an email address or a phone number. Wrap the whole button + panel in data-if="lookalike_N_contact_name", wrap the photo in data-if="lookalike_N_contact_photo" and the LinkedIn link in data-if="lookalike_N_contact_linkedin". Because this part is opened by a click, it must not change the card's size when closed.
 9. Closing band: {placeholder("repo_label")} as a button linking to {placeholder("repo_url")} (not to cta_url), styled like the screenshot's closing call to action. The header and hero buttons keep {placeholder("cta_label")} and {placeholder("cta_url")}.
 
-## Images
-
-Two real photos from the company's own site are provided at render time and may be missing:
-- {placeholder("image_1_url")}: the hero visual. Put it where the screenshot's hero shows its main picture, as <img src="{placeholder("image_1_url")}" alt="" loading="lazy">, in the screenshot's picture frame style (radius, shadow, border), with object-cover inside a box of fixed aspect ratio. If the screenshot's hero has no picture, still place it as a framed visual beside or under the title.
-- {placeholder("image_2_url")}: a second framed photo, in the persona section or the closing band, same treatment.
-Put data-if="image_1_url" (or "image_2_url") on the picture's wrapper element, so no empty frame remains and the layout still looks complete without it. Never write alt text, since it would be visible fixed text.
-{extra_images_brief}
+{images_section}
 ## Fidelity (most important)
 
 The result must look like the same brand made this page, not like a generic template in the same colors.
@@ -314,6 +396,7 @@ The page is written in French. Use <html lang="fr">. Wherever this brief names a
         {"type": "image_url", "image_url": {"url": url, "detail": "high"}}
         for url in image_data_urls
     ]
+    user_content.extend(image_parts(image_infos or []))
     user_content.append({"type": "text", "text": user_prompt})
     return [
         {"role": "system", "content": system_prompt.SYSTEM_PROMPT},
@@ -325,13 +408,24 @@ IMAGE_SLOTS = ("logo_url", "image_1_url", "image_2_url", *EXTRA_IMAGE_SLOTS)
 
 
 def build_retouch_messages(
-    html: str, instruction: str, available_images: dict[str, bool] | None = None
+    html: str,
+    instruction: str,
+    available_images: dict[str, bool] | None = None,
+    image_infos: dict[str, ImageInfo] | None = None,
 ) -> list[ChatCompletionMessageParam]:
     """Ask for a modified version of an existing template. The validator stays the safety net."""
+    image_infos = image_infos or {}
     slots = ", ".join(placeholder(slot) for slot in ALL_SLOTS_ORDERED)
     in_page = [slot for slot in IMAGE_SLOTS if f"{{{{{slot}}}}}" in html or slot in ("logo_url", "image_1_url", "image_2_url")]
     images = "\n".join(
-        f"  - {placeholder(slot)}: {'has an image' if (available_images or {}).get(slot) else 'EMPTY for this page'}"
+        f"  - {placeholder(slot)}: "
+        + (
+            f"has an image, {image_infos[slot].size_text} px, {image_infos[slot].orientation}"
+            if (available_images or {}).get(slot) and slot in image_infos
+            else "has an image"
+            if (available_images or {}).get(slot)
+            else "EMPTY for this page"
+        )
         for slot in in_page
     )
     user_prompt = f"""
@@ -349,6 +443,7 @@ Rules, all mandatory:
 
 Images. You cannot search for, fetch, upload or link any other image: the only images this page can show are filled in at render time into these slots:
 {images}
+The photos with a size above are attached to this request, each after a line starting with image_N_url: look at them, and you can move or reuse a photo where what it shows fits (a team photo in the hero, for example). Whenever you place or move a photo: never crop it (give its frame the real aspect ratio, for example aspect-[1600/900], object-contain for text_heavy or product_ui images and for portraits), do not stretch it beyond about 1.5x its width in pixels (set a max-width), and never put a product_ui image in the Customers, Competitors or Lookalikes sections.
 An empty slot hides every block marked with its data-if. So when the request needs an image that is not available, do NOT add frames for it: leave the HTML as it is for that part and say so in the comment.
 
 Comment. Always fill the `comment` field of create_file: one to three short sentences, in the language of the change request, saying what you changed and anything you could not do and why. If you changed nothing, return the HTML unchanged and explain.
@@ -357,7 +452,22 @@ Comment. Always fill the `comment` field of create_file: one to three short sent
 {html}
 </current_html>
 """
+    user_content: list[ChatCompletionContentPartParam] = [
+        part
+        for slot, info in image_infos.items()
+        if (available_images or {}).get(slot) and info.preview
+        for part in (
+            {"type": "text", "text": f"{slot} \u2014 natural size {info.width}x{info.height} px, {info.orientation}"},
+            {"type": "image_url", "image_url": {"url": info.preview, "detail": "low"}},
+        )
+    ]
+    if not user_content:
+        return [
+            {"role": "system", "content": system_prompt.SYSTEM_PROMPT},
+            {"role": "user", "content": user_prompt},
+        ]
+    user_content.append({"type": "text", "text": user_prompt})
     return [
         {"role": "system", "content": system_prompt.SYSTEM_PROMPT},
-        {"role": "user", "content": user_prompt},
+        {"role": "user", "content": user_content},
     ]

@@ -6,7 +6,10 @@ enforces them in code, so the page never shows content that breaks them.
 """
 
 import asyncio
+import base64
 import html as html_lib
+import io
+import logging
 import re
 from urllib.parse import quote, urljoin
 from collections import Counter
@@ -15,13 +18,17 @@ from datetime import date
 from typing import Any
 
 import httpx
+from PIL import Image
 
 from prompts.landing import (
+    ImageInfo,
     MAX_IMAGES,
     LOOKALIKE_COUNT,
     RESEARCH_SLOTS,
     SLOT_LIMITS,
 )
+
+logger = logging.getLogger(__name__)
 
 Slot = dict[str, Any]
 
@@ -315,12 +322,93 @@ async def find_images(domain: str, pages: dict[str, str], count: int = MAX_IMAGE
     return [url for url in checked if url][:count]
 
 
-def image_slots(urls: list[str], source_url: str) -> list[Slot]:
-    """lp_content rows image_1_url, image_2_url, declared by the employer's own page."""
-    return [
-        {"slot": f"image_{n}_url", "value": url, "kind": "fact", "confidence": "medium", "source_urls": [source_url], "evidence_quote": None}
-        for n, url in enumerate(urls, start=1)
-    ]
+# A photo is kept only when it is sharp enough for a 1440 px page and is not a strip or a banner.
+MIN_IMAGE_SIDE = 400  # px, the shorter side
+MIN_IMAGE_AREA = 200_000  # px, width x height
+MAX_IMAGE_RATIO = 4.0  # longer side / shorter side
+MAX_IMAGE_DOWNLOAD = 3_000_000  # bytes read per photo; a larger file is dropped
+PREVIEW_SIDE = 768  # px, longest side of the copy the template model looks at
+MAX_CANDIDATES = 20  # candidates measured per site, to still reach MAX_IMAGES after the filters
+
+
+def reject_reason(width: int, height: int) -> str | None:
+    """Why a photo of this size is not kept (None when it is)."""
+    if min(width, height) < MIN_IMAGE_SIDE or width * height < MIN_IMAGE_AREA:
+        return f"too small ({width}x{height})"
+    if max(width, height) / min(width, height) > MAX_IMAGE_RATIO:
+        return f"banner or strip ({width}x{height})"
+    return None
+
+
+def read_image(data: bytes) -> tuple[int, int, str]:
+    """Width, height and a JPEG data URL preview (longest side PREVIEW_SIDE) of image bytes. Raises on unreadable bytes."""
+    image = Image.open(io.BytesIO(data))
+    width, height = image.size
+    preview = image.convert("RGBA")
+    background = Image.new("RGB", preview.size, "white")  # transparency becomes white, not black
+    background.paste(preview, mask=preview.getchannel("A"))
+    background.thumbnail((PREVIEW_SIDE, PREVIEW_SIDE))
+    buffer = io.BytesIO()
+    background.save(buffer, "JPEG", quality=80)
+    return width, height, "data:image/jpeg;base64," + base64.b64encode(buffer.getvalue()).decode()
+
+
+async def measure_images(
+    urls: list[str], rejected: list[tuple[str, str]] | None = None, transport: httpx.AsyncBaseTransport | None = None
+) -> list[ImageInfo]:
+    """The photos that are big enough, in the order of `urls`, with their real size and a preview.
+
+    Tolerant: a photo that cannot be downloaded, is over MAX_IMAGE_DOWNLOAD or cannot be read is dropped. The
+    dropped ones are appended to `rejected` as (url, reason) when it is given.
+    """
+    headers = {"User-Agent": "Mozilla/5.0 (compatible; landing-research/1.0)"}
+    gate = asyncio.Semaphore(8)
+
+    async def inspect(client: httpx.AsyncClient, url: str) -> ImageInfo | str:
+        async with gate:
+            try:
+                async with client.stream("GET", url) as response:
+                    if response.status_code != 200:
+                        return f"HTTP {response.status_code}"
+                    data = b""
+                    async for chunk in response.aiter_bytes():
+                        data += chunk
+                        if len(data) > MAX_IMAGE_DOWNLOAD:
+                            return "file over 3 MB"
+            except httpx.HTTPError as error:
+                return f"download failed ({type(error).__name__})"
+        try:
+            width, height, preview = await asyncio.to_thread(read_image, data)
+        except Exception:  # Pillow raises many kinds of errors on a broken or exotic file
+            return "unreadable image"
+        return reject_reason(width, height) or ImageInfo(url=url, width=width, height=height, preview=preview)
+
+    async with httpx.AsyncClient(timeout=20, follow_redirects=True, headers=headers, transport=transport) as client:
+        results = await asyncio.gather(*(inspect(client, url) for url in urls))
+    kept: list[ImageInfo] = []
+    for url, result in zip(urls, results):
+        if isinstance(result, ImageInfo):
+            kept.append(result)
+        else:
+            logger.info("photo dropped: %s (%s)", url, result)
+            if rejected is not None:
+                rejected.append((url, result))
+    return kept
+
+
+def image_slots(urls: list[str], source_url: str, notes: dict[str, str] | None = None, sizes: list[str] | None = None) -> list[Slot]:
+    """lp_content rows image_1_url, image_2_url, declared by the employer's own page.
+
+    The evidence_quote of a row is its size (`1600x900`) and, when the template model described it, `kind: ... \u00b7 subject: ...`.
+    """
+    rows: list[Slot] = []
+    for n, url in enumerate(urls, start=1):
+        slot = f"image_{n}_url"
+        note = (notes or {}).get(slot)
+        size = sizes[n - 1] if sizes and n <= len(sizes) else ""
+        quote = " \u00b7 ".join(part for part in (note, size) if part) or None
+        rows.append({"slot": slot, "value": url, "kind": "fact", "confidence": "medium", "source_urls": [source_url], "evidence_quote": quote})
+    return rows
 
 
 _GENERIC_FONTS = {"sans-serif", "serif", "monospace", "inherit", "initial", "system-ui", "cursive", "arial", "helvetica", "times new roman"}

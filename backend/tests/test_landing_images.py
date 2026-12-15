@@ -1,12 +1,13 @@
 import pytest
 
 import landing_pipeline
-from landing_content import image_candidates
+from landing_content import MAX_CANDIDATES, image_candidates
 from landing_pipeline import JobRequest, Pipeline
 from landing_template import retouch_template
 from prompts.landing import (
     EXTRA_IMAGE_SLOTS,
     MAX_IMAGES,
+    ImageInfo,
     build_landing_prompt_messages,
     build_retouch_messages,
     image_count_of,
@@ -78,8 +79,12 @@ def offline(monkeypatch: pytest.MonkeyPatch) -> None:
     async def none(*_: object, **__: object) -> None:
         return None
 
+    async def measure(urls: list[str], *_: object, **__: object) -> list[ImageInfo]:
+        return [ImageInfo(url=url, width=1600, height=900, preview="data:image/jpeg;base64,AA") for url in urls]
+
     monkeypatch.setattr(landing_pipeline, "fetch_employer_pages", pages)
     monkeypatch.setattr(landing_pipeline, "find_logo", none)
+    monkeypatch.setattr(landing_pipeline, "measure_images", measure)
 
 
 @pytest.mark.asyncio
@@ -88,7 +93,7 @@ async def test_a_site_with_many_photos_gets_a_template_and_content_for_each(offl
     urls = [f"https://cdn.co/photo-{n}.jpg" for n in range(1, found + 1)]
 
     async def find_images(domain: str, pages: dict[str, str], count: int = 10) -> list[str]:
-        assert count == MAX_IMAGES
+        assert count == MAX_CANDIDATES
         return urls
 
     async def reference(request: JobRequest, pages: dict[str, str]) -> dict[str, object]:
@@ -97,6 +102,10 @@ async def test_a_site_with_many_photos_gets_a_template_and_content_for_each(offl
     async def research(request: JobRequest, pages: dict[str, str], contact_tool: object = None, usage: object = None) -> dict[str, object]:
         return research_json()
 
+    async def measure(urls: list[str], *_: object, **__: object) -> list[ImageInfo]:
+        return [ImageInfo(url=url, width=1600, height=900, preview="data:image/jpeg;base64,AA") for url in urls]
+
+    monkeypatch.setattr(landing_pipeline, "measure_images", measure)
     monkeypatch.setattr(landing_pipeline, "find_images", find_images)
     store, request = FakeStore(), JobRequest(domain="acme.fr")
     llm = FakeLLM(html_with_images(expected))
@@ -110,7 +119,7 @@ async def test_a_site_with_many_photos_gets_a_template_and_content_for_each(offl
     stored = sorted(int(slot[6:-4]) for slot in store.content if slot.startswith("image_") and slot.endswith("_url"))
     assert stored == list(range(1, found + 1))
     prompt = llm.calls[0][-1]["content"][-1]["text"]
-    assert ("has many photos" in prompt) == (expected > 2)
+    assert ("hard rules" in prompt.lower()) == (found > 0)
     assert f"image_{expected}_url" in prompt and f"image_{expected + 1}_url" not in prompt  # exactly the photos it was given
 
 
@@ -121,7 +130,7 @@ async def test_the_admin_chooses_how_many_photos_a_page_may_use(offline: None, m
 
     async def find_images(domain: str, pages: dict[str, str], count: int = 10) -> list[str]:
         asked.append(count)
-        return [f"https://cdn.co/p{n}.jpg" for n in range(1, found + 1)][:count]
+        return [f"https://cdn.co/p{n}.jpg" for n in range(1, found + 1)]
 
     async def reference(request: JobRequest, pages: dict[str, str]) -> dict[str, object]:
         return {"images": ["data:image/png;base64,AA"], "design_tokens": ""}
@@ -129,6 +138,10 @@ async def test_the_admin_chooses_how_many_photos_a_page_may_use(offline: None, m
     async def research(request: JobRequest, pages: dict[str, str], contact_tool: object = None, usage: object = None) -> dict[str, object]:
         return research_json()
 
+    async def measure(urls: list[str], *_: object, **__: object) -> list[ImageInfo]:
+        return [ImageInfo(url=url, width=1600, height=900, preview="data:image/jpeg;base64,AA") for url in urls]
+
+    monkeypatch.setattr(landing_pipeline, "measure_images", measure)
     monkeypatch.setattr(landing_pipeline, "find_images", find_images)
     store, request = FakeStore(), JobRequest(domain="acme.fr", max_images=wanted)
     pipeline = Pipeline(store, SETTINGS, FakeLLM(html_with_images(max(2, stored))))  # type: ignore[arg-type]
@@ -137,5 +150,5 @@ async def test_the_admin_chooses_how_many_photos_a_page_may_use(offline: None, m
     job_id = await pipeline.create(request)
     await pipeline.run(job_id, request)
     assert store.jobs[job_id]["status"] == "ready"
-    assert asked == ([wanted] if wanted else [])  # 0 photos: the site is not even searched
+    assert asked == ([MAX_CANDIDATES] if wanted else [])  # 0 photos: the site is not even searched
     assert len([s for s in store.content if s.startswith("image_")]) == stored
