@@ -47,6 +47,6 @@ test("the tracker is added once before </body>, skipped for admin previews and f
 
 test("the script embeds the job id as a JSON string and honours the opt-outs", () => {
   const script = trackerScript(JOB);
-  assert.ok(script.includes("/api/r") && !script.includes("track\"") && script.includes(`"${JOB}"`) && script.includes("lp_notrack") && script.includes("doNotTrack") && script.includes("sendBeacon"));
+  assert.ok(script.includes("/api/r") && !script.includes("/api/track") && script.includes(`"${JOB}"`) && script.includes("lp_notrack") && script.includes("doNotTrack") && script.includes("sendBeacon"));
   assert.ok(!script.includes("</script><"), "no early script end");
 });
