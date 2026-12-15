@@ -37,7 +37,7 @@ var q=location.search;if(q.indexOf("me=1")>-1)localStorage.setItem("lp_notrack",
 if(localStorage.getItem("lp_notrack")||navigator.doNotTrack==="1")return;
 var job=${JSON.stringify(jobId)},visit=crypto.randomUUID(),secs=0,last=Date.now(),on=!document.hidden;
 function send(type){var d=JSON.stringify({type:type,job:job,visit:visit,seconds:Math.round(secs),referrer:document.referrer});
-if(!(navigator.sendBeacon&&navigator.sendBeacon("/api/track",d)))fetch("/api/track",{method:"POST",body:d,keepalive:true}).catch(function(){})}
+if(!(navigator.sendBeacon&&navigator.sendBeacon("/api/r",d)))fetch("/api/r",{method:"POST",body:d,keepalive:true}).catch(function(){})}
 function tick(){var n=Date.now();if(on)secs+=(n-last)/1000;last=n}
 document.addEventListener("visibilitychange",function(){tick();on=!document.hidden;if(!on)send("ping")});
 addEventListener("pagehide",function(){tick();send("ping")});

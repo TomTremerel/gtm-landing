@@ -11,8 +11,8 @@
   to = "/.netlify/functions/page"
   status = 200
 
-# Visit beacons sent by the pages (two segments: it does not clash with /:uid).
+# Visit beacons sent by the pages. The path is neutral on purpose: ad blockers filter URLs containing "track".
 [[redirects]]
-  from = "/api/track"
+  from = "/api/r"
   to = "/.netlify/functions/track"
   status = 200
