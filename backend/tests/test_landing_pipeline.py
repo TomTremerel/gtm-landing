@@ -49,7 +49,8 @@ async def test_job_goes_through_every_status_and_ends_ready(offline: None, monke
     job_id = await pipeline.create(request)
     await pipeline.run(job_id, request)
 
-    assert store.statuses == ["capturing", "coding", "researching", "ready"]
+    # Research and template run at the same time: "researching" only shows when the research is the one still running.
+    assert store.statuses[0] == "capturing" and store.statuses[-1] == "ready" and "coding" in store.statuses
     assert store.templates[0]["html"] == valid_html() and store.content["company_name"]["value"] == "Acme"
     assert store.jobs[JOB_ID]["cta_label"] == "Répondre à Tom"
     # The mailto is rebuilt once the company name is known.
@@ -63,7 +64,7 @@ async def test_a_failure_marks_the_job_failed_with_the_reason(offline: None, mon
     await pipeline.run(job_id, request)
 
     assert store.jobs[job_id]["status"] == "failed" and "invalid template" in store.jobs[job_id]["error"]
-    assert set(store.content) <= {"usage_log"}  # no page content, only the log of what was spent before failing
+    assert not store.templates  # nothing was published; the research that had finished keeps its content
 
 
 async def test_retouch_adds_a_template_version_and_keeps_the_job_ready(monkeypatch: pytest.MonkeyPatch) -> None:

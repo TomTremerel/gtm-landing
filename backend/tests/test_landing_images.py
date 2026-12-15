@@ -112,3 +112,30 @@ async def test_a_site_with_many_photos_gets_a_template_and_content_for_each(offl
     prompt = llm.calls[0][-1]["content"][-1]["text"]
     assert ("has many photos" in prompt) == (expected > 2)
     assert f"image_{expected}_url" in prompt and f"image_{expected + 1}_url" not in prompt  # exactly the photos it was given
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("wanted", "found", "stored"), [(0, 8, 0), (3, 8, 3), (10, 8, 8)])
+async def test_the_admin_chooses_how_many_photos_a_page_may_use(offline: None, monkeypatch: pytest.MonkeyPatch, wanted: int, found: int, stored: int) -> None:
+    asked: list[int] = []
+
+    async def find_images(domain: str, pages: dict[str, str], count: int = 10) -> list[str]:
+        asked.append(count)
+        return [f"https://cdn.co/p{n}.jpg" for n in range(1, found + 1)][:count]
+
+    async def reference(request: JobRequest, pages: dict[str, str]) -> dict[str, object]:
+        return {"images": ["data:image/png;base64,AA"], "design_tokens": ""}
+
+    async def research(request: JobRequest, pages: dict[str, str], contact_tool: object = None, usage: object = None) -> dict[str, object]:
+        return research_json()
+
+    monkeypatch.setattr(landing_pipeline, "find_images", find_images)
+    store, request = FakeStore(), JobRequest(domain="acme.fr", max_images=wanted)
+    pipeline = Pipeline(store, SETTINGS, FakeLLM(html_with_images(max(2, stored))))  # type: ignore[arg-type]
+    monkeypatch.setattr(pipeline, "reference_inputs", reference)
+    monkeypatch.setattr(pipeline, "research", research)
+    job_id = await pipeline.create(request)
+    await pipeline.run(job_id, request)
+    assert store.jobs[job_id]["status"] == "ready"
+    assert asked == ([wanted] if wanted else [])  # 0 photos: the site is not even searched
+    assert len([s for s in store.content if s.startswith("image_")]) == stored

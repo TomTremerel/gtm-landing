@@ -67,6 +67,9 @@ class FakeStore:
         row = self.content.get(USAGE_SLOT)
         return {JOB_ID: parse_log(row["value"])} if row else {}
 
+    def error_free(self, job_id: str) -> bool:
+        return not self.jobs[job_id].get("error")
+
     async def get_capture(self, path: str) -> tuple[bytes, str | None] | None:
         return (self.captures[path], None) if path in self.captures else None
 

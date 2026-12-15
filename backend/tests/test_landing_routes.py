@@ -286,3 +286,12 @@ def test_the_extra_photo_slots_are_editable_https_urls_with_a_limit(client: Test
     assert client.patch(url, headers=KEY, json={"slot": "image_11_url", "value": "https://cdn.co/a.jpg"}).status_code == 422
     slots = {s["slot"] for s in client.get("/api/landing/meta", headers=KEY).json()["slots"]}
     assert {f"image_{n}_url" for n in range(1, 11)} <= slots
+
+
+def test_the_photo_count_is_validated_and_reaches_the_job(client: TestClient) -> None:
+    for bad in (-1, 11):
+        assert client.post("/api/landing", headers=KEY, json={"domain": "acme.fr", "max_images": bad}).status_code == 422
+    assert client.post("/api/landing", headers=KEY, json={"domain": "acme.fr", "max_images": 4}).status_code == 202
+    assert client.started[-1][1].max_images == 4  # type: ignore[attr-defined]
+    client.post("/api/landing", headers=KEY, json={"domain": "acme.fr"})
+    assert client.started[-1][1].max_images == 10  # type: ignore[attr-defined]

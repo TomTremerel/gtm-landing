@@ -73,6 +73,8 @@ class JobRequest:
     # A screenshot sent by the caller, for sites that block the capture service.
     screenshot_data_url: str | None = None
     author_name: str | None = None
+    # How many photos of the company's site the page may use (0 = none, at most MAX_IMAGES).
+    max_images: int = MAX_IMAGES
 
 
 class Pipeline:
@@ -83,6 +85,7 @@ class Pipeline:
             api_key=settings.openrouter_key, base_url=settings.openrouter_base_url, timeout=900
         )
         self._slots = asyncio.Semaphore(max_parallel)
+        self._usage_lock = asyncio.Lock()
         self._tasks: set[asyncio.Task[None]] = set()
 
     def page_url(self, job_id: str) -> str:
@@ -129,7 +132,9 @@ class Pipeline:
         if usage is not None and not (usage.input_tokens or usage.output_tokens or usage.cost) and not units:
             return  # nothing was spent (the call failed before any token was billed)
         try:
-            await self.store.add_usage(job_id, make_entry(step, model=model, usage=usage, units=units))
+            # The log is one row read then rewritten: the two parallel branches must not interleave.
+            async with self._usage_lock:
+                await self.store.add_usage(job_id, make_entry(step, model=model, usage=usage, units=units))
         except Exception:
             logger.exception("could not record %s usage for %s", step, job_id)
 
@@ -162,14 +167,30 @@ class Pipeline:
             async with self._slots:
                 await self._run(job_id, request)
         except Exception as error:
+            while isinstance(error, BaseExceptionGroup) and error.exceptions:  # a TaskGroup wraps the real cause
+                error = error.exceptions[0]
             logger.exception("job %s failed", job_id)
             await self.store.set_status(job_id, "failed", str(error)[:500])
 
     async def _run(self, job_id: str, request: JobRequest) -> None:
         await self.store.set_status(job_id, "capturing")
         pages = await fetch_employer_pages(request.domain)
+        # The researcher only needs the employer's pages and the template only needs the style reference: they run
+        # at the same time. The first failure cancels the other branch, so nothing keeps spending after a failure.
+        async with asyncio.TaskGroup() as group:
+            research = group.create_task(self._research_branch(job_id, request, pages))
+            group.create_task(self._template_branch(job_id, request, pages, research))
+        author = request.author_name or self.settings.author_name
+        await self.store.update_job(
+            job_id, cta_url=build_cta_mailto(self.settings.cta_email, research.result(), author, request.language)
+        )
+        await self.store.set_status(job_id, "ready")
+
+    async def _template_branch(
+        self, job_id: str, request: JobRequest, pages: dict[str, str], research: "asyncio.Task[str | None]"
+    ) -> None:
         # Found before the template is written: a site with many photos gets a template that uses them all.
-        site_images = await find_images(request.domain, pages, MAX_IMAGES)
+        site_images = await find_images(request.domain, pages, request.max_images) if request.max_images else []
         reference = await self.reference_inputs(request, pages)
         if request.style == "screenshot" and not request.screenshot_data_url:
             await self.record_usage(job_id, "capture", units=1)
@@ -189,7 +210,17 @@ class Pipeline:
             await self.record_usage(job_id, "template", self.settings.template_model, usage)
         await self.store.save_template(job_id, html=html, model=self.settings.template_model, validation_errors=[])
 
-        await self.store.set_status(job_id, "researching")
+        site = f"https://{request.domain}"
+        rows = image_slots(site_images, site)
+        if logo := await find_logo(request.domain, pages):
+            rows.append(logo_slot(logo, site))
+        if rows:
+            await self.store.save_content(job_id, rows, "site")
+        if not research.done():
+            await self.store.set_status(job_id, "researching")  # only the research is left to wait for
+
+    async def _research_branch(self, job_id: str, request: JobRequest, pages: dict[str, str]) -> str | None:
+        """Research the company and store its content. Returns the company name."""
         apollo = ApolloClient(self.settings.apollo_key) if self.settings.apollo_key else None
         contact_tool = ContactTool(apollo) if apollo else None
         usage = Usage()
@@ -204,17 +235,9 @@ class Pipeline:
         content = build_content(raw, pages, date.today())
         if content.rejected or content.too_long:
             logger.info("job %s: rejected=%s too_long=%s", job_id, content.rejected, content.too_long)
-        rows = [*content.slots, *(contact_rows(content.slots, contact_tool.found) if contact_tool else []), *image_slots(site_images, f"https://{request.domain}")]
-        if logo := await find_logo(request.domain, pages):
-            rows.append(logo_slot(logo, f"https://{request.domain}"))
+        rows = [*content.slots, *(contact_rows(content.slots, contact_tool.found) if contact_tool else [])]
         await self.store.save_content(job_id, rows, self.settings.research_model)
-
-        company = next((s["value"] for s in content.slots if s["slot"] == "company_name"), None)
-        author = request.author_name or self.settings.author_name
-        await self.store.update_job(
-            job_id, cta_url=build_cta_mailto(self.settings.cta_email, company, author, request.language)
-        )
-        await self.store.set_status(job_id, "ready")
+        return next((s["value"] for s in content.slots if s["slot"] == "company_name"), None)
 
     async def retouch(self, job_id: str, instruction: str) -> None:
         """New template version from the current one, plus the agent's comment for the admin.

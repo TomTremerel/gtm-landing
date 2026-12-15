@@ -79,7 +79,8 @@ async def test_a_generation_logs_capture_template_and_research(offline: None, mo
     job_id = await pipeline.create(request)
     await pipeline.run(job_id, request)
     entries = parse_log(store.content["usage_log"]["value"])
-    assert [(e["step"], e["units"]) for e in entries] == [("capture", 1), ("template", None), ("research", None)]
+    # The research and the template run at the same time, so the order they finish in is not fixed.
+    assert sorted((e["step"], e["units"] or 0) for e in entries) == [("capture", 1), ("research", 0), ("template", 0)]
     template = next(e for e in entries if e["step"] == "template")
     assert (template["input_tokens"], template["output_tokens"], template["cost"], template["model"]) == (3000, 900, 0.07, "anthropic/claude-sonnet-5.5")
     assert summarize(entries)["total_cost"] == pytest.approx(0.37)

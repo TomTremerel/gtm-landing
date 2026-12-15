@@ -16,7 +16,7 @@ from landing_pipeline import STYLES, JobRequest, Pipeline
 from landing_store import AGENT_NOTE_SLOT
 from landing_usage import USAGE_SLOT, parse_log, summarize
 from landing_template import CaptureError, capture_url_bytes
-from prompts.landing import CONTACT_SLOTS, EXTRA_IMAGE_SLOTS, RESEARCH_SLOTS, SLOT_LIMITS
+from prompts.landing import CONTACT_SLOTS, MAX_IMAGES, EXTRA_IMAGE_SLOTS, RESEARCH_SLOTS, SLOT_LIMITS
 
 _DOMAIN_RE = re.compile(r"^(?=.{4,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,24}$")
 # Slots an admin may edit by hand. The author, CTA and repo link live elsewhere.
@@ -45,6 +45,7 @@ class CreateRequest(BaseModel):
     job_posting_url: str | None = Field(default=None, pattern=r"^https://\S+$", max_length=500)
     screenshot_data_url: str | None = Field(default=None, pattern=r"^data:image/(jpeg|png|webp);base64,", max_length=12_000_000)
     author_name: str | None = Field(default=None, max_length=60)
+    max_images: int = Field(default=MAX_IMAGES, ge=0, le=MAX_IMAGES)
 
 
 class RetouchRequest(BaseModel):
@@ -95,6 +96,7 @@ async def create_page(body: CreateRequest, pipeline: Pipeline = Depends(pipeline
         job_posting_url=body.job_posting_url,
         screenshot_data_url=body.screenshot_data_url,
         author_name=body.author_name,
+        max_images=body.max_images,
     )
     job_id = await pipeline.create(request)
     pipeline.start(job_id, request)

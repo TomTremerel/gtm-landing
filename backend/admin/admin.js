@@ -322,6 +322,8 @@ $("create-form").addEventListener("submit", async (event) => {
       language: $("create-form").elements.language.value,
       style: $("create-form").elements.style.value,
     };
+    const photos = Number.parseInt($("create-photos").value, 10);
+    body.max_images = Number.isFinite(photos) ? Math.min(10, Math.max(0, photos)) : 10;
     const posting = $("create-posting").value.trim();
     if (posting) body.job_posting_url = posting;
     if (file) body.screenshot_data_url = await toDataUrl(file);
