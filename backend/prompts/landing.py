@@ -115,7 +115,7 @@ You have three tools besides create_file, to look for better photos on the compa
 - look_at_images(ids): shows you up to 4 candidates (attached in the next message). Always look before you use an image.
 - use_image(id, slot, reason, replace): puts a candidate in a photo slot image_N_url (N from 1 to {MAX_IMAGES}). A free slot is the next one after the last used slot; replace=true swaps a photo the page already has. Then use the placeholder of that slot in the HTML like any other photo.
 
-Workflow: first look at the photos you were given. Only when a section would be clearly better with a real photo of people, customers, the office or the product that you do not have, explore a few useful pages (two or three is usually enough), look at the candidates, and use only the ones whose content clearly fits the meaning of the section. Stop exploring as soon as the page is good. Do not explore just to fill slots: each explore costs time and tokens, and a section without a fitting image stays without a picture. All the photo rules above and below stay in force for every photo you add (no product UI under Customers, Competitors or Lookalikes, never crop, the real aspect ratio, no upscaling), and `image_notes` must describe every photo of the page, the ones added with use_image included. End with create_file."""
+Workflow: first look at the photos you were given. When they are few (fewer than about 4) or none of them suits a section that would clearly be better with a real photo of people, customers, the office or the product, you MUST explore before calling create_file (calling create_file straight away is a mistake in that case): start with the most promising page (for example /customers, /about, /product, /careers; the links listed by a previous explore are the safest guesses), then at most two more (three pages is usually enough), look at the candidates, and use only the ones whose content clearly fits the meaning of the section. Stop exploring as soon as the page is good. Do not explore just to fill slots: each explore costs time and tokens, and a section without a fitting image stays without a picture. All the photo rules above and below stay in force for every photo you add (no product UI under Customers, Competitors or Lookalikes, never crop, the real aspect ratio, no upscaling), and `image_notes` must describe every photo of the page, the ones added with use_image included. End with create_file."""
 
 
 def build_images_section(image_count: int, infos: list[ImageInfo]) -> str:
@@ -404,6 +404,13 @@ Check that every slot above appears at least once, that no other placeholder exi
 
 The page is written in French. Use <html lang="fr">. Wherever this brief names a fixed text (in the banner, headings, labels and navigation), write its French version from this table, verbatim. Placeholders stay unchanged, and nothing else is translated or added:
 {table}
+"""
+    if tools:
+        given = len(image_infos or [])
+        user_prompt += f"""
+## Photo tools reminder
+
+You were given {given} photo(s). {"That is few: before calling create_file, explore at least one page of the company's site with explore_site_images (for example /customers, /about or /product), look at the candidates and use the ones that fit. A 404 or a page without photos does not end the search: follow the links that explore_site_images lists (customer stories, about, product pages) and try two or three pages in total." if given < 4 else "Explore only if a section clearly needs a better photo."} The \"only <img>\" rule above does not apply to photos you add with use_image: they take the next free photo slot, with their own wrapper carrying data-if.
 """
     user_content: list[ChatCompletionContentPartParam] = [
         {"type": "image_url", "image_url": {"url": url, "detail": "high"}}
