@@ -10,3 +10,9 @@
   from = "/:uid"
   to = "/.netlify/functions/page"
   status = 200
+
+# Visit beacons sent by the pages (two segments: it does not clash with /:uid).
+[[redirects]]
+  from = "/api/track"
+  to = "/.netlify/functions/track"
+  status = 200

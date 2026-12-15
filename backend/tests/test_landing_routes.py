@@ -295,3 +295,14 @@ def test_the_photo_count_is_validated_and_reaches_the_job(client: TestClient) ->
     assert client.started[-1][1].max_images == 4  # type: ignore[attr-defined]
     client.post("/api/landing", headers=KEY, json={"domain": "acme.fr"})
     assert client.started[-1][1].max_images == 10  # type: ignore[attr-defined]
+
+
+def test_visits_are_in_the_page_detail_and_summarized_in_the_list(client: TestClient) -> None:
+    import asyncio
+
+    store: FakeStore = client.store  # type: ignore[attr-defined]
+    asyncio.run(store.create_job(domain="a.fr"))
+    store.visits = [{"id": "v1", "started_at": "2026-12-15T10:00:00Z", "seconds": 95, "city": "Paris", "country": "FR", "ip": "203.0.113.7"}]  # type: ignore[attr-defined]
+    detail = client.get(f"/api/landing/{JOB_ID}", headers=KEY).json()
+    assert detail["visits"][0]["city"] == "Paris" and detail["visits"][0]["seconds"] == 95
+    assert client.get("/api/landing", headers=KEY).json()[0]["visits"] == {"visits": 1, "seconds": 95, "last_visit": "2026-12-15T10:00:00Z"}

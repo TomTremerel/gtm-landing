@@ -106,8 +106,9 @@ async def create_page(body: CreateRequest, pipeline: Pipeline = Depends(pipeline
 @router.get("")
 async def list_pages(pipeline: Pipeline = Depends(pipeline_of)) -> list[dict[str, Any]]:
     usage = await pipeline.store.list_usage()
+    visits = await pipeline.store.visit_totals()
     return [
-        {**_with_url(job, pipeline), "usage": {k: v for k, v in summarize(usage.get(job["id"], [])).items() if k != "entries"}}
+        {**_with_url(job, pipeline), "visits": visits.get(job["id"], {"visits": 0, "seconds": 0, "last_visit": None}), "usage": {k: v for k, v in summarize(usage.get(job["id"], [])).items() if k != "entries"}}
         for job in await pipeline.store.list_jobs()
     ]
 
@@ -120,6 +121,7 @@ async def get_page(job_id: str, pipeline: Pipeline = Depends(pipeline_of)) -> di
     return {
         **_with_url(job, pipeline),
         "template": {k: template[k] for k in ("version", "model", "validation_errors")} if template else None,
+        "visits": await pipeline.store.list_visits(job_id),
         "agent_note": next((r["value"] for r in rows if r["slot"] == AGENT_NOTE_SLOT), None),
         "usage": summarize(parse_log(next((r["value"] for r in rows if r["slot"] == USAGE_SLOT), None))),
         "content": [r for r in rows if r["slot"] not in (AGENT_NOTE_SLOT, USAGE_SLOT)],

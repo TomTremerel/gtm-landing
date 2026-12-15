@@ -146,3 +146,16 @@ async def test_capture_paths_are_whitelisted() -> None:
             await store.get_capture(bad)
         with pytest.raises(ValueError):
             await store.put_capture(bad, b"x")
+
+
+@pytest.mark.asyncio
+async def test_visits_are_read_newest_first_and_a_missing_table_means_none() -> None:
+    seen: list[httpx.Request] = []
+    rows = [{"job_id": JOB_ID, "seconds": 30, "started_at": "2026-12-15T10:00:00Z"}, {"job_id": JOB_ID, "seconds": 12, "started_at": "2026-12-14T10:00:00Z"}]
+    store = _store(lambda r: (seen.append(r), httpx.Response(200, json=rows))[1])
+    assert (await store.visit_totals())[JOB_ID] == {"visits": 2, "seconds": 42, "last_visit": "2026-12-15T10:00:00Z"}
+    assert len(await store.list_visits(JOB_ID)) == 2 and "order=started_at.desc" in str(seen[-1].url)
+    missing = _store(lambda r: httpx.Response(404, json={"code": "PGRST205", "message": "Could not find the table"}))
+    assert await missing.list_visits(JOB_ID) == [] and await missing.visit_totals() == {}
+    with pytest.raises(ValueError):
+        await store.list_visits("x&y")

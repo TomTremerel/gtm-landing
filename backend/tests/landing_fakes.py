@@ -67,6 +67,15 @@ class FakeStore:
         row = self.content.get(USAGE_SLOT)
         return {JOB_ID: parse_log(row["value"])} if row else {}
 
+    async def list_visits(self, job_id: str, limit: int = 200) -> list[dict[str, Any]]:
+        return list(getattr(self, "visits", []))
+
+    async def visit_totals(self) -> dict[str, dict[str, Any]]:
+        rows = getattr(self, "visits", [])
+        if not rows:
+            return {}
+        return {JOB_ID: {"visits": len(rows), "seconds": sum(r["seconds"] for r in rows), "last_visit": rows[0]["started_at"]}}
+
     def error_free(self, job_id: str) -> bool:
         return not self.jobs[job_id].get("error")
 

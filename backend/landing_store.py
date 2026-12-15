@@ -199,6 +199,34 @@ class LandingStore:
         rows = await self._request("GET", f"/lp_content?slot=eq.{USAGE_SLOT}&select=job_id,value")
         return {row["job_id"]: parse_log(row["value"]) for row in rows}
 
+    async def list_visits(self, job_id: str, limit: int = 200) -> list[dict[str, Any]]:
+        """Visits of one page, newest first. An empty list when the visits table was not created yet."""
+        try:
+            return await self._request(
+                "GET",
+                f"/lp_visits?job_id=eq.{_uuid(job_id)}&order=started_at.desc&limit={int(limit)}"
+                "&select=id,started_at,last_seen_at,seconds,ip,country,region,city,timezone,user_agent,referrer",
+            )
+        except StoreError as error:
+            if "PGRST205" in str(error):  # table missing: tracking is simply not set up yet
+                return []
+            raise
+
+    async def visit_totals(self) -> dict[str, dict[str, Any]]:
+        """Per page: number of visits, total seconds and the last visit, for the list view."""
+        try:
+            rows = await self._request("GET", "/lp_visits?select=job_id,seconds,started_at&order=started_at.desc&limit=10000")
+        except StoreError as error:
+            if "PGRST205" in str(error):
+                return {}
+            raise
+        totals: dict[str, dict[str, Any]] = {}
+        for row in rows:
+            entry = totals.setdefault(row["job_id"], {"visits": 0, "seconds": 0, "last_visit": row["started_at"]})
+            entry["visits"] += 1
+            entry["seconds"] += row["seconds"] or 0
+        return totals
+
     async def fail_stale_jobs(self, older_than_minutes: int = 30) -> None:
         """Jobs run inside the web process: after a restart, the ones left in progress will never finish."""
         cutoff = (datetime.now(timezone.utc) - timedelta(minutes=older_than_minutes)).isoformat()
