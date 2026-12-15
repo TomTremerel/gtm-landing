@@ -108,6 +108,16 @@ def parse_image_notes(raw: object) -> dict[str, str]:
     return notes
 
 
+FINDING_PHOTOS = f"""## Finding more photos
+
+You have three tools besides create_file, to look for better photos on the company's own site (no other source exists):
+- explore_site_images(page): reads one page of the company's site ("/customers", "/product", "/about", a case study, the blog, careers...) and lists its usable photos with an id (c1, c2...), their size and orientation, and links worth exploring next.
+- look_at_images(ids): shows you up to 4 candidates (attached in the next message). Always look before you use an image.
+- use_image(id, slot, reason, replace): puts a candidate in a photo slot image_N_url (N from 1 to {MAX_IMAGES}). A free slot is the next one after the last used slot; replace=true swaps a photo the page already has. Then use the placeholder of that slot in the HTML like any other photo.
+
+Workflow: first look at the photos you were given. Only when a section would be clearly better with a real photo of people, customers, the office or the product that you do not have, explore a few useful pages (two or three is usually enough), look at the candidates, and use only the ones whose content clearly fits the meaning of the section. Stop exploring as soon as the page is good. Do not explore just to fill slots: each explore costs time and tokens, and a section without a fitting image stays without a picture. All the photo rules above and below stay in force for every photo you add (no product UI under Customers, Competitors or Lookalikes, never crop, the real aspect ratio, no upscaling), and `image_notes` must describe every photo of the page, the ones added with use_image included. End with create_file."""
+
+
 def build_images_section(image_count: int, infos: list[ImageInfo]) -> str:
     """The Images section of the template prompt when the photos are known (measured, and attached to the request)."""
     catalog = "\n".join(
@@ -282,6 +292,7 @@ def build_landing_prompt_messages(
     page_outline: str = "",
     image_count: int = MIN_IMAGES,
     image_infos: list[ImageInfo] | None = None,
+    tools: bool = False,
 ) -> list[ChatCompletionMessageParam]:
     image_count = max(MIN_IMAGES, min(image_count, MAX_IMAGES))
     extra_images = EXTRA_IMAGE_SLOTS[: image_count - MIN_IMAGES]
@@ -311,6 +322,8 @@ Put data-if="image_1_url" (or "image_2_url") on the picture's wrapper element, s
 {extra_images_brief}
 """
     )
+    if tools:
+        images_section = f"{images_section}\n\n{FINDING_PHOTOS}\n"
     user_prompt = f"""
 Generate the code for a landing page that copies the VISUAL STYLE of the provided screenshot(s): colors, typography, spacing, corner radius, shadows, button and card styles, layout rhythm. Do NOT copy its content.
 
@@ -412,6 +425,7 @@ def build_retouch_messages(
     instruction: str,
     available_images: dict[str, bool] | None = None,
     image_infos: dict[str, ImageInfo] | None = None,
+    tools: bool = False,
 ) -> list[ChatCompletionMessageParam]:
     """Ask for a modified version of an existing template. The validator stays the safety net."""
     image_infos = image_infos or {}
@@ -428,6 +442,17 @@ def build_retouch_messages(
         )
         for slot in in_page
     )
+    images_intro = (
+        "Images. You cannot link or upload an image yourself: the images this page can show are filled in at render time into these slots (use the tools below to find more):"
+        if tools
+        else "Images. You cannot search for, fetch, upload or link any other image: the only images this page can show are filled in at render time into these slots:"
+    )
+    slot_rule = (
+        f"plus <img src> with logo_url and image_1_url to image_{MAX_IMAGES}_url"
+        if tools
+        else "plus the three allowed <img src> (logo_url, image_1_url, image_2_url)"
+    )
+    tools_section = f"\n{FINDING_PHOTOS}\nA photo you add takes the next free slot, so its placeholder is new for this page; keep every existing slot.\n" if tools else ""
     user_prompt = f"""
 Here is an HTML + Tailwind landing page template with placeholders. Apply this change request and return the COMPLETE modified HTML:
 
@@ -437,14 +462,14 @@ Here is an HTML + Tailwind landing page template with placeholders. Apply this c
 
 Rules, all mandatory:
 - Change only what the request asks for. Keep everything else as it is.
-- Keep every placeholder ({slots}) present at least once, and add no other placeholder. Placeholders only in text content and href, plus the three allowed <img src> (logo_url, image_1_url, image_2_url).
+- Keep every placeholder ({slots}) present at least once, and add no other placeholder. Placeholders only in text content and href, {slot_rule}.
 - Keep the data-if attributes, the section ids (icp, persona, customers, competitors, lookalikes) and the fixed texts. Do not add visible text of your own.
 - Keep the page responsive.
 
-Images. You cannot search for, fetch, upload or link any other image: the only images this page can show are filled in at render time into these slots:
+{images_intro}
 {images}
 The photos with a size above are attached to this request, each after a line starting with image_N_url: look at them, and you can move or reuse a photo where what it shows fits (a team photo in the hero, for example). Whenever you place or move a photo: never crop it (give its frame the real aspect ratio, for example aspect-[1600/900], object-contain for text_heavy or product_ui images and for portraits), do not stretch it beyond about 1.5x its width in pixels (set a max-width), and never put a product_ui image in the Customers, Competitors or Lookalikes sections.
-An empty slot hides every block marked with its data-if. So when the request needs an image that is not available, do NOT add frames for it: leave the HTML as it is for that part and say so in the comment.
+{tools_section}An empty slot hides every block marked with its data-if. So when the request needs an image that is not available, do NOT add frames for it: leave the HTML as it is for that part and say so in the comment.
 
 Comment. Always fill the `comment` field of create_file: one to three short sentences, in the language of the change request, saying what you changed and anything you could not do and why. If you changed nothing, return the HTML unchanged and explain.
 

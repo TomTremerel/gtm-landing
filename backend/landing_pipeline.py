@@ -7,6 +7,7 @@ lp_jobs.status; landing_store.fail_stale_jobs cleans up the ones a restart inter
 import asyncio
 import logging
 import os
+import re
 from dataclasses import dataclass
 from datetime import date
 from typing import Any
@@ -26,6 +27,7 @@ from landing_content import (
     image_slots,
     logo_slot,
 )
+from landing_images import Assignment, ImageExplorer
 from landing_research import run_research
 from landing_snapshot import snapshot_outline
 from landing_store import LandingStore
@@ -66,6 +68,12 @@ class Settings:
         )
 
 
+def _assignment_row(a: Assignment, domain: str) -> dict[str, Any]:
+    source = a.page if a.page.startswith("https://") else f"https://{domain}{a.page if a.page.startswith('/') else '/' + a.page}"
+    quote = " \u00b7 ".join(part for part in (f"{a.width}x{a.height}", a.reason) if part)
+    return {"slot": a.slot, "value": a.url, "kind": "fact", "confidence": "medium", "source_urls": [source], "evidence_quote": quote}
+
+
 @dataclass
 class JobRequest:
     domain: str
@@ -89,6 +97,24 @@ class Pipeline:
         self._slots = asyncio.Semaphore(max_parallel)
         self._usage_lock = asyncio.Lock()
         self._tasks: set[asyncio.Task[None]] = set()
+        self.explorer_transport: Any | None = None  # tests only: the transport the explorer fetches pages with
+
+    @staticmethod
+    def image_tools_enabled() -> bool:
+        """IMAGE_TOOLS=0 turns the image explorer tools off without a code change (default on)."""
+        return os.environ.get("IMAGE_TOOLS", "1").strip() != "0"
+
+    def make_explorer(
+        self, domain: str, pages: dict[str, str], images: list[ImageInfo], slots: dict[int, str] | None = None
+    ) -> ImageExplorer | None:
+        """The image tools of one run, or None when they are off or cannot be built."""
+        if not self.image_tools_enabled():
+            return None
+        try:
+            return ImageExplorer(domain, pages=pages, initial_images=images, initial_slots=slots, transport=self.explorer_transport)
+        except Exception:
+            logger.exception("image explorer unavailable")
+            return None
 
     def page_url(self, job_id: str) -> str:
         return f"{self.settings.page_base_url.rstrip('/')}/{job_id}"
@@ -204,6 +230,7 @@ class Pipeline:
         await self.store.set_status(job_id, "coding")
         usage = Usage()
         notes: dict[str, str] = {}  # the model's description of each photo, shown in the admin
+        explorer = self.make_explorer(request.domain, pages, site_images) if request.max_images else None
         try:
             html = await generate_template(
                 self.llm,
@@ -213,20 +240,44 @@ class Pipeline:
                 image_count=max(MIN_IMAGES, len(site_images)),
                 image_infos=site_images,
                 notes=notes,
+                explorer=explorer,
                 **reference,
             )
         finally:
             await self.record_usage(job_id, "template", self.settings.template_model, usage)
+            await self._record_image_search(job_id, explorer)
         await self.store.save_template(job_id, html=html, model=self.settings.template_model, validation_errors=[])
 
         site = f"https://{request.domain}"
         rows = image_slots([i.url for i in site_images], site, notes, [i.size_text for i in site_images])
+        rows = self._with_assignments(rows, explorer)
         if logo := await find_logo(request.domain, pages):
             rows.append(logo_slot(logo, site))
         if rows:
             await self.store.save_content(job_id, rows, "site")
         if not research.done():
             await self.store.set_status(job_id, "researching")  # only the research is left to wait for
+
+    async def _record_image_search(self, job_id: str, explorer: ImageExplorer | None) -> None:
+        if explorer is not None and explorer.tool_calls:
+            try:
+                await self.record_usage(job_id, "image_search", units=explorer.tool_calls)
+            except Exception:
+                logger.exception("job %s: image_search usage not recorded", job_id)
+
+    @staticmethod
+    def _with_assignments(rows: list[Any], explorer: ImageExplorer | None) -> list[Any]:
+        """The photo rows, with the slots the image explorer assigned or replaced (source = the page, evidence = size and reason)."""
+        if explorer is None or not explorer.assignments:
+            return rows
+        by_slot = {row["slot"]: row for row in rows}
+        for slot, a in explorer.assignments.items():
+            by_slot[slot] = _assignment_row(a, explorer.domain)
+        return sorted(by_slot.values(), key=lambda row: int(re.sub(r"\D", "", row["slot"]) or 0))
+
+    async def _retouch_explorer(self, job_id: str, domain: str, infos: dict[str, ImageInfo]) -> ImageExplorer | None:
+        slots = {int(re.sub(r"\D", "", slot)): info.url for slot, info in infos.items()}
+        return self.make_explorer(domain, {}, list(infos.values()), slots)
 
     async def _research_branch(self, job_id: str, request: JobRequest, pages: dict[str, str]) -> str | None:
         """Research the company and store its content. Returns the company name."""
@@ -271,12 +322,19 @@ class Pipeline:
                 available = {slot: slot in filled for slot in IMAGE_SLOTS}
                 infos = await self._page_images(job_id, current["html"], available)
                 usage = Usage()
+                domain = (await self.store.get_job(job_id) or {}).get("domain") or ""
+                explorer = await self._retouch_explorer(job_id, domain, infos) if domain else None
                 try:
                     html, comment = await retouch_template(
-                        self.llm, self.settings.template_model, current["html"], instruction, available, usage, infos
+                        self.llm, self.settings.template_model, current["html"], instruction, available, usage, infos, explorer
                     )
                 finally:
                     await self.record_usage(job_id, "retouch", self.settings.template_model, usage)
+                    await self._record_image_search(job_id, explorer)
+                if explorer is not None and html.strip() != current["html"].strip():
+                    used = [a for slot, a in explorer.assignments.items() if f"{{{{{slot}}}}}" in html]
+                    if used:
+                        await self.store.save_content(job_id, [_assignment_row(a, domain) for a in used], "site")
                 if html.strip() != current["html"].strip():
                     await self.store.save_template(
                         job_id, html=html, model=self.settings.template_model, validation_errors=[]

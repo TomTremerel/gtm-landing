@@ -16,7 +16,7 @@ const POLL_MS = 5000;
 const POLL_FAST_MS = 2000; // while a page is being generated or retouched
 const LIVE_RELOAD_DEBOUNCE_MS = 700; // after the last successful autosave
 const LIVE_LOADING_MAX_MS = 15000; // the loading overlay never stays longer than this
-const STEP_NAMES = { capture: "Screenshot capture", template: "Template", research: "Research", retouch: "Retouch", contacts: "Contact lookup" };
+const STEP_NAMES = { capture: "Screenshot capture", template: "Template", research: "Research", retouch: "Retouch", contacts: "Contact lookup", image_search: "Image search" };
 const SUGGESTIONS = ["Rounder buttons", "Bigger headings", "Darker background", "More space between sections"];
 
 const $ = (id) => document.getElementById(id);
@@ -692,7 +692,7 @@ function renderUsage(ws, usage) {
     return;
   }
   const rows = entries.map((entry) => {
-    const units = entry.step === "capture" ? plural(entry.units ?? 0, "screenshot") : entry.step === "contacts" ? plural(entry.units ?? 0, "Apollo lookup") : "";
+    const units = entry.step === "capture" ? plural(entry.units ?? 0, "screenshot") : entry.step === "contacts" ? plural(entry.units ?? 0, "Apollo lookup") : entry.step === "image_search" ? plural(entry.units ?? 0, "image tool call") : "";
     const detail = modelName(entry.model) || units;
     return h("tr", {},
       h("td", {}, h("span", { class: "usage-step" }, STEP_NAMES[entry.step] ?? String(entry.step ?? "Other")), detail ? h("span", { class: "usage-sub" }, detail) : ""),

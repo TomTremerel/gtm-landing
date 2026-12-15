@@ -101,20 +101,16 @@ async def capture_slices(domain: str, access_key: str, transport: httpx.AsyncBas
     return slice_to_data_urls(await capture_bytes(domain, access_key, transport=transport))
 
 
-async def call_create_file(
-    client: Any, model: str, messages: list[Any], usage: Usage | None = None, notes: dict[str, str] | None = None
-) -> tuple[str, str]:
-    """One streamed model call that must answer with a create_file tool call; returns the HTML and its comment.
+MAX_TOOL_TURNS = 14  # model turns of one call: explorer tool turns, then create_file
 
-    The tokens and the dollar cost OpenRouter reports in the last chunk are added to `usage`, even when the
-    answer turns out unusable: a failed call still costs money. The photo descriptions of the optional
-    `image_notes` argument are added to `notes` when it is given (garbled notes are ignored).
-    """
+
+async def _stream_turn(client: Any, model: str, messages: list[Any], tools: list[Any], usage: Usage | None) -> tuple[str, dict[int, dict[str, str]]]:
+    """One streamed turn: the concatenated tool arguments (as today) and the tool calls collected by index."""
     # Sonnet refuses a forced tool_choice, so it is left on "auto".
     stream = await client.chat.completions.create(
         model=model,
         messages=messages,
-        tools=[CREATE_FILE_TOOL],
+        tools=tools,
         tool_choice="auto",
         max_tokens=24000,
         stream=True,
@@ -122,19 +118,85 @@ async def call_create_file(
         extra_body={"usage": {"include": True}},  # makes OpenRouter add the dollar cost to the usage
     )
     arguments = ""
+    calls: dict[int, dict[str, str]] = {}
     async for chunk in stream:
         if usage is not None:
             usage.add(getattr(chunk, "usage", None))
         for choice in chunk.choices:
             for call in choice.delta.tool_calls or []:
+                entry = calls.setdefault(getattr(call, "index", None) or 0, {"id": "", "name": "", "arguments": ""})
+                if getattr(call, "id", None):
+                    entry["id"] = call.id
+                if call.function and getattr(call.function, "name", None):
+                    entry["name"] = call.function.name
                 if call.function and call.function.arguments:
                     arguments += call.function.arguments
+                    entry["arguments"] += call.function.arguments
+    return arguments, calls
+
+
+async def call_create_file(
+    client: Any,
+    model: str,
+    messages: list[Any],
+    usage: Usage | None = None,
+    notes: dict[str, str] | None = None,
+    explorer: Any | None = None,
+    transcript: list[Any] | None = None,
+) -> tuple[str, str]:
+    """The model call that must end with a create_file tool call; returns the HTML and its comment.
+
+    The tokens and the dollar cost OpenRouter reports in the last chunk of EVERY turn are added to `usage`, even
+    when the answer turns out unusable: a failed call still costs money. The photo descriptions of the optional
+    `image_notes` argument are added to `notes` when it is given (garbled notes are ignored).
+
+    With an `explorer` (landing_images.ImageExplorer) the model may first call its tools, several per turn: each
+    call is run, the assistant message and one `tool` message per call are appended, and the photos requested
+    with look_at_images follow in a `user` message (tool results are text only). At most MAX_TOOL_TURNS turns,
+    then TemplateError. The messages added by the tool turns are also appended to `transcript` when given.
+    """
+    tools = [CREATE_FILE_TOOL, *(explorer.specs if explorer is not None else [])]
+    working = list(messages)
+    for _ in range(MAX_TOOL_TURNS if explorer is not None else 1):
+        arguments, calls = await _stream_turn(client, model, working, tools, usage)
+        ordered = [calls[i] for i in sorted(calls)]
+        if explorer is not None:
+            create = next((c for c in ordered if c["name"] in ("", "create_file")), None)
+            others = [c for c in ordered if c is not create]
+            if create is not None or not others:
+                arguments = create["arguments"] if create is not None else ""
+                return _parse_create(arguments, notes)
+            added: list[Any] = [
+                {
+                    "role": "assistant",
+                    "content": "",
+                    "tool_calls": [
+                        {"id": c["id"] or f"call_{n}", "type": "function", "function": {"name": c["name"], "arguments": c["arguments"] or "{}"}}
+                        for n, c in enumerate(others)
+                    ],
+                }
+            ]
+            for n, call in enumerate(others):
+                result = await explorer.run(call["name"], call["arguments"] or "{}")
+                added.append({"role": "tool", "tool_call_id": call["id"] or f"call_{n}", "content": result})
+            parts = explorer.take_image_parts()
+            if parts:
+                added.append({"role": "user", "content": parts})
+            working.extend(added)
+            if transcript is not None:
+                transcript.extend(added)
+            continue
+        return _parse_create(arguments, notes)
+    raise TemplateError(f"the model did not finish after {MAX_TOOL_TURNS} turns of image tools")
+
+
+def _parse_create(arguments: str, notes: dict[str, str] | None) -> tuple[str, str]:
     try:
         data = json.loads(arguments)
         if notes is not None:
             notes.update(parse_image_notes(data.get("image_notes")))
         return data["content"], str(data.get("comment") or "").strip()[:600]
-    except (ValueError, KeyError, TypeError) as error:
+    except (ValueError, KeyError, TypeError, AttributeError) as error:
         raise TemplateError(f"the model returned no usable file ({len(arguments)} characters)") from error
 
 
@@ -146,16 +208,22 @@ async def generate_valid_html(
     usage: Usage | None = None,
     image_count: int = MIN_IMAGES,
     notes: dict[str, str] | None = None,
+    explorer: Any | None = None,
 ) -> tuple[str, str]:
-    """Call the model, validate, and give it one chance to fix the listed problems. Returns HTML and comment."""
+    """Call the model, validate, and give it one chance to fix the listed problems. Returns HTML and comment.
+
+    With an explorer, the photo count the validator requires follows the explorer's final slot assignments.
+    """
     errors: list[str] = []
     for _ in range(attempts):
-        html, comment = await call_create_file(client, model, messages, usage, notes)
-        errors = validate_landing_html(html, image_count)
+        html, comment = await call_create_file(client, model, messages, usage, notes, explorer, transcript=(extra := []) if explorer is not None else None)
+        needed = max(image_count, explorer.image_count) if explorer is not None else image_count
+        errors = validate_landing_html(html, needed)
         if not errors:
             return html, comment
         messages = [
             *messages,
+            *(extra if explorer is not None else []),
             {"role": "assistant", "content": html},
             {
                 "role": "user",
@@ -178,10 +246,11 @@ async def generate_template(
     image_count: int = MIN_IMAGES,
     image_infos: list[ImageInfo] | None = None,
     notes: dict[str, str] | None = None,
+    explorer: Any | None = None,
 ) -> str:
     """The template HTML. The model sees the photos of `image_infos`; its descriptions of them are added to `notes`."""
-    messages = build_landing_prompt_messages(images, language, design_tokens, page_outline, image_count, image_infos)
-    return (await generate_valid_html(client, model, messages, usage=usage, image_count=image_count, notes=notes))[0]
+    messages = build_landing_prompt_messages(images, language, design_tokens, page_outline, image_count, image_infos, tools=explorer is not None)
+    return (await generate_valid_html(client, model, messages, usage=usage, image_count=image_count, notes=notes, explorer=explorer))[0]
 
 
 async def retouch_template(
@@ -192,9 +261,11 @@ async def retouch_template(
     available_images: dict[str, bool] | None = None,
     usage: Usage | None = None,
     image_infos: dict[str, ImageInfo] | None = None,
+    explorer: Any | None = None,
 ) -> tuple[str, str]:
     """The modified HTML and the agent's comment on what it did or could not do."""
     # The retouched page must keep every photo slot the current page uses.
     return await generate_valid_html(
-        client, model, build_retouch_messages(html, instruction, available_images, image_infos), usage=usage, image_count=image_count_of(html)
+        client, model, build_retouch_messages(html, instruction, available_images, image_infos, tools=explorer is not None),
+        usage=usage, image_count=image_count_of(html), explorer=explorer,
     )

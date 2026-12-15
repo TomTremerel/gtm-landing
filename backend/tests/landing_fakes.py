@@ -89,14 +89,25 @@ class FakeLLM:
         self.image_notes: object = None  # sent as `image_notes` of create_file when set
         self.comments = list(comments or [])
         self.calls: list[list[Any]] = []
+        self.tools_seen: list[list[str]] = []  # tool names of each request
+        self.script: list[list[tuple[str, str, dict[str, Any]]]] = []  # turns answered before the HTMLs: [(call id, tool name, arguments)]
         self.chat = SimpleNamespace(completions=SimpleNamespace(create=self._create))
 
-    async def _create(self, *, messages: list[Any], **_: Any) -> Any:
-        self.calls.append(messages)
+    async def _create(self, *, messages: list[Any], tools: list[Any] | None = None, **_: Any) -> Any:
+        self.calls.append(list(messages))
+        self.tools_seen.append([t["function"]["name"] for t in tools or []])
+        if self.script:
+            turn = self.script.pop(0)
+            tool_calls = [
+                SimpleNamespace(index=n, id=cid, function=SimpleNamespace(name=name, arguments=json.dumps(args)))
+                for n, (cid, name, args) in enumerate(turn)
+            ]
+            return self._stream(SimpleNamespace(choices=[SimpleNamespace(delta=SimpleNamespace(tool_calls=tool_calls))]))
         html = self.htmls.pop(0)
         call = SimpleNamespace(function=SimpleNamespace(arguments=json.dumps({"path": "index.html", "content": html, "comment": self.comments.pop(0) if self.comments else "", **({"image_notes": self.image_notes} if self.image_notes is not None else {})})))
-        chunk = SimpleNamespace(choices=[SimpleNamespace(delta=SimpleNamespace(tool_calls=[call]))])
+        return self._stream(SimpleNamespace(choices=[SimpleNamespace(delta=SimpleNamespace(tool_calls=[call]))]))
 
+    def _stream(self, chunk: Any) -> Any:
         async def stream() -> Any:
             yield chunk
             if self.usage:
